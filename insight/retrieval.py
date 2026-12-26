@@ -6,7 +6,8 @@ documents push visible ones out of the candidate list and leak that they exist.
 import json
 import re
 import threading
-from dataclasses import dataclass
+from bisect import bisect_left
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -27,6 +28,7 @@ class Index:
     ids: list
     rows: list
     vectors: np.ndarray
+    masks: dict = field(default_factory=dict)      # which rows each kind of reader may see
 
 
 _cache, _lock = {}, threading.Lock()
@@ -55,6 +57,13 @@ def visible(row, who, superseded):
             and (superseded or not row["superseded"]))
 
 
+def mask(data, who, superseded):
+    key = (who.role, who.regions, superseded)
+    if key not in data.masks:
+        data.masks[key] = np.array([visible(row, who, superseded) for row in data.rows], bool)
+    return data.masks[key]
+
+
 def words(path, who):
     """Every word in the documents this person may read. Used to recognise names."""
     text = " ".join(f"{r['title']} {r['section']} {r['text']}" for r in index(path).rows if visible(r, who, True))
@@ -70,22 +79,21 @@ def search(path, query, who, limit=5, mode="rerank", superseded=False):
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     data = index(path)
-    allowed = [n for n, row in enumerate(data.rows) if visible(row, who, superseded)]
-    if not allowed:
+    allowed = mask(data, who, superseded)
+    if not allowed.any():
         return []
-    position = {data.ids[n]: n for n in allowed}
     lexical, dense, similarity = [], [], {}
     if mode != "dense" and terms(query):
         db = access.trusted(path)
-        marks = ",".join("?" * len(allowed))
-        found = db.execute(f"""SELECT rowid FROM chunk_text WHERE chunk_text MATCH ? AND rowid IN ({marks})
-            ORDER BY bm25(chunk_text, 3.0, 2.0, 1.0) LIMIT {CANDIDATES}""", (terms(query), *position)).fetchall()
+        # One JSON parameter: a list of "?" passes SQLite's variable limit in a large library.
+        some, test = (allowed, "IN") if allowed.sum() * 2 < len(allowed) else (~allowed, "NOT IN")
+        found = db.execute(f"""SELECT rowid FROM chunk_text WHERE chunk_text MATCH ? AND rowid {test} (SELECT value FROM json_each(?))
+            ORDER BY bm25(chunk_text, 3.0, 2.0, 1.0) LIMIT {CANDIDATES}""", (terms(query), json.dumps([data.ids[n] for n in np.flatnonzero(some)]))).fetchall()
         db.close()
-        lexical = [position[r[0]] for r in found]
+        lexical = [bisect_left(data.ids, r[0]) for r in found]
     if mode != "bm25":
-        scores = data.vectors[allowed] @ models.embed([query])[0]
-        similarity = dict(zip(allowed, scores))
-        dense = [allowed[i] for i in np.argsort(-scores)[:CANDIDATES]]
+        similarity = np.where(allowed, data.vectors @ models.embed([query])[0], -np.inf)
+        dense = [int(n) for n in np.argsort(-similarity, kind="stable")[:min(CANDIDATES, allowed.sum())]]
     fused = {}
     for ranking in (lexical, dense):
         for place, n in enumerate(ranking, 1):

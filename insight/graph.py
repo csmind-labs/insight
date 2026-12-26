@@ -96,7 +96,7 @@ def plan(state: State, runtime: Runtime[Context]):
     known = semantic.catalogue(context.path, context.who)
     usage, detail, chosen = [], {}, None
     if context.llm:
-        data = {"question": state["question"], "catalogue": planner.describe(known, context.who),
+        data = {"question": state["question"], "catalogue": planner.describe(known, context.who, " ".join([state["question"], *(t["question"] for t in context.history[-3:])])),
                 "conversation": [{"question": t["question"], "plan": t["plan"]} for t in context.history[-3:]]}
         failures = [e["error"] for e in state.get("evidence", ()) if e["status"] == "failed"]
         if failures:
@@ -124,7 +124,13 @@ def plan(state: State, runtime: Runtime[Context]):
 
 
 def vocabulary(context):
-    return planner.vocabulary(semantic.catalogue(context.path, context.who), retrieval.words(context.path, context.who))
+    who = context.who
+    return _vocabulary(str(context.path), access.Principal("", who.role, who.regions, who.finance))
+
+
+@lru_cache(maxsize=16)
+def _vocabulary(path, who):
+    return planner.vocabulary(semantic.catalogue(path, who), retrieval.words(path, who))
 
 
 def dispatch(state: State):

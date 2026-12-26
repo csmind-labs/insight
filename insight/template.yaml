@@ -107,6 +107,7 @@ Resources:
       Handler: insight.lambdas.api
       MemorySize: 1769      # one full vCPU, which the reranker needs
       Timeout: 29
+      EphemeralStorage: {Size: 3072}      # the old and new snapshot side by side
       Environment:
         Variables:
           INSIGHT_MEMORY_TABLE: !Ref Memory
@@ -141,7 +142,7 @@ Resources:
       Handler: insight.lambdas.load
       MemorySize: 1769
       Timeout: 600
-      EphemeralStorage: {Size: 2048}
+      EphemeralStorage: {Size: 6144}      # current snapshot, candidate and VACUUM copy
       Events:
         Arrived:
           Type: S3

@@ -30,6 +30,8 @@ SQL and document search run in parallel for speed. In testing, the answer to "wh
 
 Each load builds a new SQLite file and then swaps a pointer. SQL and documents always come from the same load, readers never see a partial one, rollback is a pointer change, and idle cost is close to zero. Exact vector search over about 100 passages takes around 2 ms, so a vector database would add cost and nothing else.
 
+The [scale test](eval/scale.md) found that wide questions timed out at 2 million sales lines, and that a "top products" question ranked only the first 200 names. Monthly summary tables now answer whole-month questions, behind the same access rules, and tests check that they give the same answer as the sales rows.
+
 *When to change it:* above roughly 1 GB, with several concurrent writers, or when loads must appear within seconds. Then move tables to Aurora PostgreSQL or Redshift and vectors to pgvector or OpenSearch. Row and column rules would become database policies. `snapshot.py`, `access.py` and `retrieval.py` are the modules that change.
 
 ## 6. LangGraph here, Step Functions for research jobs
@@ -55,7 +57,8 @@ Each record includes the hash of the one before, so an edit or deletion breaks t
 | Gap | What I would do |
 | --- | --- |
 | Model planning is not measured (the first live run was spoiled by a since-fixed defect) | Repeat the run, write a fresh holdout from real user questions, and gate releases on it |
-| Deployed but not load tested. The first page load took 5.5 s from a cold start | Measure p95 under load, and add provisioned concurrency if needed |
+| Load tested on a laptop at 2 million sales lines ([results](eval/scale.md)), not on AWS. The first page load took 5.5 s from a cold start with the small sample | Repeat it on Lambda with a large snapshot, measure cold starts, and add provisioned concurrency if needed |
+| A daily load rebuilds the whole snapshot (60 s at that size) | Partition by month, or move the tables to a warehouse |
 | Answers must finish within the 30-second gateway limit | Move long questions to a job endpoint, as CSMind research already does |
 | A failed batch blocks the ones after it | Keep the ordering, which corrections rely on, and add a replay tool and an on-call runbook |
 | No personal spending limit | Add per-user daily token quotas on top of gateway throttling |

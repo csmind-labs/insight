@@ -54,6 +54,13 @@ DIMENSIONS = {
     "targets": COMMON,
 }
 TIME = ("month", "quarter")
+# Smallest first. An order has one store, channel and segment, so its count adds up
+# across those. It can span categories and products, so summaries by category or
+# product may count orders only when the answer is for each one separately.
+SUMMARIES = {"sales_by_store": {*TIME, "region", "store", "channel", "segment"},
+             "sales_by_category": {*TIME, "region", "store", "channel", "segment", "category"},
+             "sales_by_product": {*TIME, "region", "category", "product", "supplier"}}
+COUNT_ORDERS = "COUNT(DISTINCT order_id)"
 Dimension = Literal["month", "quarter", "region", "category", "store", "product", "supplier", "channel", "segment", "return_reason"]
 
 
@@ -102,9 +109,23 @@ def catalogue(path, who):
     if key not in _catalogues:
         if len(_catalogues) > 32:
             _catalogues.clear()
-        with closing(access.restricted(path, who)) as db:
-            _catalogues[key] = read_catalogue(db)
+        with closing(access.trusted(path)) as db:
+            stored = db.execute("SELECT 1 FROM sqlite_master WHERE name='catalogue'").fetchone()
+            if stored:
+                _catalogues[key] = stored_catalogue(db, who)
+        if not stored:       # a snapshot from before the loader wrote this table
+            with closing(access.restricted(path, who)) as db:
+                _catalogues[key] = read_catalogue(db)
     return _catalogues[key]
+
+
+def stored_catalogue(db, who):
+    """The same result as read_catalogue without scanning the sales."""
+    values = {name: [] for name in Dimension.__args__ if name not in TIME}
+    dates = []
+    for name, value in db.execute(f"SELECT DISTINCT name, value FROM catalogue WHERE region IN ({','.join('?' * len(who.regions))}) ORDER BY 1, 2", who.regions):
+        (dates if name in ("first", "last") else values[name]).append(value)
+    return {"summaries": True, "values": values, "first": date.fromisoformat(min(dates)), "last": date.fromisoformat(max(dates))}
 
 
 def read_catalogue(db):
@@ -151,9 +172,23 @@ def comparison_window(start, end, compare):
     return start - (end - start) - timedelta(days=1), start - timedelta(days=1)
 
 
-def compile_sql(source, names, query, start, end):
-    dimensions = query.dimensions
-    selected = [*dimensions, *(f"{METRICS[n].sql} AS {n}" for n in names)]
+def summary(names, query, start, end, known):
+    """A monthly summary that gives exactly the same answer as the sales rows, if there is one."""
+    whole = (start.day == 1 or start <= known["first"]) and (end == month_end(end) or end >= known["last"])
+    if not whole or not known.get("summaries"):
+        return None
+    ordered = any(COUNT_ORDERS in METRICS[n].sql for n in names)
+    single = {*query.dimensions, *(name for name, values in query.filters.items() if len(values) == 1)}
+    counts = {"sales_by_store": True, "sales_by_category": "category" in single, "sales_by_product": "product" in single}
+    return next((view for view, columns in SUMMARIES.items() if {*query.dimensions, *query.filters} <= columns and (not ordered or counts[view])), None)
+
+
+def compile_sql(source, names, query, start, end, known):
+    dimensions, formulas = query.dimensions, {n: METRICS[n].sql for n in names}
+    if source == "sales" and (view := summary(names, query, start, end, known)):
+        source, start = view, start.replace(day=1)      # summary rows are dated the first of the month
+        formulas = {n: sql.replace(COUNT_ORDERS, "SUM(orders)") for n, sql in formulas.items()}
+    selected = [*dimensions, *(f"{sql} AS {n}" for n, sql in formulas.items())]
     where, params = ["date BETWEEN ? AND ?"], [start.isoformat(), end.isoformat()]
     for name, values in query.filters.items():
         where.append(f"{name} IN ({','.join('?' * len(values))})")
@@ -201,11 +236,11 @@ def execute(db, query, who, known):
         merged = {}
         for source in query.sources():
             names = [n for n in query.base_metrics() if METRICS[n].source == source]
-            sql, params = compile_sql(source, names, query, first, last)
+            sql, params = compile_sql(source, names, query, first, last, known)
             statements.append({"sql": sql, "params": params})
-            _, rows, truncated = access.run(db, sql, params)
-            if truncated:
-                notes.append(f"Only the first {access.MAX_ROWS} groups were read.")
+            _, rows, truncated = access.run(db, sql, params, access.MAX_GROUPS)
+            if truncated:      # ranking part of the groups would give a wrong answer, not a partial one
+                raise access.QueryError(f"That breakdown has more than {access.MAX_GROUPS:,} groups. Add a filter or use one dimension")
             for row in rows:
                 size = len(query.dimensions)
                 merged.setdefault(tuple(row[:size]), {}).update(zip(names, row[size:]))
@@ -240,16 +275,16 @@ def execute(db, query, who, known):
     for name in query.metrics:
         if metric(name).additive:
             totals[name] = [sum(r[name] or 0 for r in rows), sum(r.get(f"{name}_previous") or 0 for r in rows) if earlier else None]
-    total = len(rows)
+    total, limit = len(rows), max(query.limit, 100) if timed else query.limit      # never cut the latest months off a trend
     ranking = None
     if query.dimensions and not timed:
         ranking = f"{'largest rise' if rising else 'largest fall'} first" if earlier else f"{'highest' if rising else 'lowest'} first"
-        ranking = f"All {total} groups were ranked by {metric(query.metrics[0]).label.lower()}, {ranking}. The top {min(total, query.limit)} are listed."
-    if total > query.limit:
-        notes.append(f"Showing {query.limit} of {total} groups.")
+        ranking = f"All {total} groups were ranked by {metric(query.metrics[0]).label.lower()}, {ranking}. The top {min(total, limit)} are listed."
+    if total > limit:
+        notes.append(f"Showing {limit} of {total} groups.")
     if all(row[name] is None for row in rows for name in query.metrics):
         raise access.QueryError("No matching records")
-    return {"metrics": query.metrics, "dimensions": query.dimensions, "filters": filters, "rows": rows[:query.limit], "totals": totals, "ranking": ranking,
+    return {"metrics": query.metrics, "dimensions": query.dimensions, "filters": filters, "rows": rows[:limit], "totals": totals, "ranking": ranking,
             "period": [start.isoformat(), end.isoformat()],
             "previous_period": [d.isoformat() for d in previous] if previous and earlier else None,
             "statements": statements, "notes": notes}

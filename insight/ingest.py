@@ -49,14 +49,15 @@ CREATE TABLE batches(batch TEXT PRIMARY KEY, content_hash TEXT NOT NULL, loaded_
 CREATE TABLE quarantine(batch TEXT, source TEXT, row_number INT, reason TEXT, record TEXT);
 """
 MARTS = """
-DROP TABLE IF EXISTS mart_sales; DROP TABLE IF EXISTS mart_returns; DROP TABLE IF EXISTS mart_stock; DROP TABLE IF EXISTS mart_targets;
+DROP TABLE IF EXISTS mart_sales; DROP TABLE IF EXISTS mart_returns; DROP TABLE IF EXISTS mart_stock; DROP TABLE IF EXISTS mart_targets; DROP TABLE IF EXISTS catalogue;
+DROP TABLE IF EXISTS mart_sales_store; DROP TABLE IF EXISTS mart_sales_category; DROP TABLE IF EXISTS mart_sales_product;
 CREATE TABLE mart_sales AS SELECT o.order_date AS date, substr(o.order_date,1,7) AS month, {quarter_o} AS quarter, s.region, s.store_name AS store,
   o.channel, c.segment, p.product_name AS product, p.category, p.supplier, o.order_id, l.quantity,
   l.quantity*l.unit_price AS gross_revenue, l.quantity*l.unit_price*(1-l.discount_pct/100.0) AS revenue,
   l.quantity*p.unit_cost AS cost, COALESCE(r.quantity,0) AS returned_units
 FROM order_lines l JOIN orders o USING(order_id) JOIN stores s USING(store_id) JOIN customers c USING(customer_id) JOIN products p USING(product_id)
 LEFT JOIN (SELECT order_id, line_no, SUM(quantity) AS quantity FROM returns GROUP BY 1,2) r USING(order_id, line_no)
-WHERE o.status='completed';
+WHERE o.status='completed' ORDER BY o.order_date;      -- stored by date, so a period is one sequential read
 CREATE TABLE mart_returns AS SELECT r.return_date AS date, substr(r.return_date,1,7) AS month, {quarter_r} AS quarter, s.region, s.store_name AS store,
   o.channel, c.segment, p.product_name AS product, p.category, p.supplier, r.reason AS return_reason, r.quantity,
   r.quantity*l.unit_price*(1-l.discount_pct/100.0) AS refund
@@ -66,6 +67,23 @@ CREATE TABLE mart_stock AS SELECT k.week_start AS date, substr(k.week_start,1,7)
   p.product_name AS product, p.category, p.supplier, k.on_hand, k.days_out_of_stock
 FROM stock k JOIN stores s USING(store_id) JOIN products p USING(product_id);
 CREATE TABLE mart_targets AS SELECT month||'-01' AS date, month, {quarter_t} AS quarter, region, category, revenue_target FROM targets;
+CREATE TABLE mart_sales_store AS SELECT month||'-01' AS date, month, quarter, region, store, channel, segment, COUNT(DISTINCT order_id) AS orders,
+  SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(revenue) AS revenue, SUM(cost) AS cost, SUM(returned_units) AS returned_units FROM mart_sales GROUP BY month, region, store, channel, segment;
+CREATE TABLE mart_sales_category AS SELECT month||'-01' AS date, month, quarter, region, store, channel, segment, category, COUNT(DISTINCT order_id) AS orders,
+  SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(revenue) AS revenue, SUM(cost) AS cost, SUM(returned_units) AS returned_units FROM mart_sales GROUP BY month, region, store, channel, segment, category;
+CREATE TABLE mart_sales_product AS SELECT month||'-01' AS date, month, quarter, region, product, category, supplier, COUNT(DISTINCT order_id) AS orders,
+  SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(revenue) AS revenue, SUM(cost) AS cost, SUM(returned_units) AS returned_units FROM mart_sales GROUP BY month, region, product, category, supplier;
+CREATE TABLE catalogue AS
+SELECT DISTINCT region, 'region' AS name, region AS value FROM mart_sales
+  UNION ALL SELECT DISTINCT region, 'category' AS name, category AS value FROM mart_sales
+  UNION ALL SELECT DISTINCT region, 'store' AS name, store AS value FROM mart_sales
+  UNION ALL SELECT DISTINCT region, 'product' AS name, product AS value FROM mart_sales
+  UNION ALL SELECT DISTINCT region, 'supplier' AS name, supplier AS value FROM mart_sales
+  UNION ALL SELECT DISTINCT region, 'channel' AS name, channel AS value FROM mart_sales
+  UNION ALL SELECT DISTINCT region, 'segment' AS name, segment AS value FROM mart_sales
+  UNION ALL SELECT DISTINCT region, 'return_reason', return_reason FROM mart_returns
+  UNION ALL SELECT region, 'first', MIN(date) FROM mart_sales GROUP BY 1
+  UNION ALL SELECT region, 'last', MAX(date) FROM mart_sales GROUP BY 1;
 CREATE INDEX sales_date ON mart_sales(date); CREATE INDEX returns_date ON mart_returns(date); CREATE INDEX stock_date ON mart_stock(date);
 """
 for _alias, _column in (("o", "o.order_date"), ("r", "r.return_date"), ("k", "k.week_start"), ("t", "month")):
@@ -131,23 +149,31 @@ RULES = {
 KEYS = {"stores": 1, "products": 1, "customers": 1, "orders": 1, "order_lines": 2, "returns": 1, "stock": 3, "targets": 3}
 
 
+def read_rows(path):
+    """Stream the data rows, so memory does not grow with the file."""
+    with path.open(newline="", encoding="utf-8") as file:
+        reader = csv.reader(file)
+        next(reader)
+        yield from reader
+
+
 def load_table(db, batch, table, path, declared):
     """Validate and upsert one CSV. Returns its row counts."""
     with path.open(newline="", encoding="utf-8") as file:
         reader = csv.reader(file)
         if tuple(next(reader, ())) != HEADERS[table]:
             raise BatchRejected(f"{path.name}: columns do not match the contract")
-        records = list(reader)
-    if len(records) != declared:
-        raise BatchRejected(f"{path.name}: manifest declares {declared} rows, file has {len(records)}")
+        total = sum(1 for _ in reader)
+    if total != declared:
+        raise BatchRejected(f"{path.name}: manifest declares {declared} rows, file has {total}")
     columns, key = HEADERS[table], HEADERS[table][:KEYS[table]]
     updates = ",".join(f"{c}=excluded.{c}" for c in columns if c not in key)
     # A replayed old message must not undo a newer correction.
     newer = " WHERE excluded.updated_at > orders.updated_at" if table == "orders" else ""
     statement = (f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('?' * len(columns))}) "
                  f"ON CONFLICT({','.join(key)}) DO UPDATE SET {updates}{newer}")
-    counts, seen = {"rows": len(records), "applied": 0, "rejected": 0, "ignored": 0}, set()
-    for line, record in enumerate(records, 2):
+    counts, seen = {"rows": total, "applied": 0, "rejected": 0, "ignored": 0}, set()
+    for line, record in enumerate(read_rows(path), 2):
         try:
             if len(record) != len(columns):
                 raise ValueError(f"expected {len(columns)} values, found {len(record)}")
@@ -157,9 +183,10 @@ def load_table(db, batch, table, path, declared):
                     row.append(rule(value))
                 except ValueError as exc:
                     raise ValueError(f"{column}: {exc}") from None
-            if tuple(row) in seen:
+            fingerprint = hash(tuple(row))      # 64 bits: keeping whole rows took gigabytes on large files
+            if fingerprint in seen:
                 raise ValueError("exact duplicate row")
-            seen.add(tuple(row))
+            seen.add(fingerprint)
             if table == "returns":
                 sold = db.execute("SELECT quantity FROM order_lines WHERE order_id=? AND line_no=?", row[1:3]).fetchone()
                 if sold and row[4] > sold[0]:
@@ -169,8 +196,8 @@ def load_table(db, batch, table, path, declared):
             reason = "unknown reference" if "FOREIGN KEY" in str(exc) else str(exc)
             counts["rejected"] += 1
             db.execute("INSERT INTO quarantine VALUES(?,?,?,?,?)", (batch, path.name, line, reason, json.dumps(record)))
-    if counts["rejected"] > max(10, MAX_REJECTED * len(records)):
-        raise BatchRejected(f"{path.name}: {counts['rejected']} of {len(records)} rows were rejected")
+    if counts["rejected"] > max(10, MAX_REJECTED * total):
+        raise BatchRejected(f"{path.name}: {counts['rejected']} of {total} rows were rejected")
     return counts
 
 
@@ -268,6 +295,8 @@ CHECKS = {
     "sales mart matches the ledger": """SELECT ABS(COALESCE((SELECT SUM(revenue) FROM mart_sales),0) - COALESCE((SELECT SUM(l.quantity*l.unit_price*(1-l.discount_pct/100.0))
         FROM order_lines l JOIN orders o USING(order_id) WHERE o.status='completed'),0)) < 0.01""",
     "join did not duplicate lines": """SELECT (SELECT COUNT(*) FROM mart_sales) = (SELECT COUNT(*) FROM order_lines JOIN orders USING(order_id) WHERE status='completed')""",
+    "monthly summaries match the sales mart": """SELECT MAX(ABS(total - (SELECT COALESCE(SUM(revenue),0) FROM mart_sales))) < 0.01 FROM (
+        SELECT COALESCE(SUM(revenue),0) AS total FROM mart_sales_store UNION ALL SELECT COALESCE(SUM(revenue),0) FROM mart_sales_category UNION ALL SELECT COALESCE(SUM(revenue),0) FROM mart_sales_product)""",
     "returns never exceed sales": "SELECT NOT EXISTS(SELECT 1 FROM mart_sales WHERE returned_units > quantity)",
     "every region traded in the latest month": """SELECT COUNT(DISTINCT region)=4 FROM mart_sales WHERE month=(SELECT MAX(month) FROM mart_sales)""",
     "text and vector indexes agree": "SELECT (SELECT COUNT(*) FROM chunks)=(SELECT COUNT(*) FROM chunk_text)",
@@ -285,7 +314,8 @@ def run_checks(db):
 def batch_hash(folder):
     digest = hashlib.sha256()
     for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-        digest.update(path.relative_to(folder).as_posix().encode() + hashlib.sha256(path.read_bytes()).digest())
+        with path.open("rb") as file:
+            digest.update(path.relative_to(folder).as_posix().encode() + hashlib.file_digest(file, "sha256").digest())
     return digest.hexdigest()
 
 
