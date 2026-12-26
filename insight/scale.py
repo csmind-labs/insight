@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import random
+import shutil
 import sqlite3
 import statistics
 import tempfile
@@ -25,7 +26,7 @@ from pathlib import Path
 import numpy as np
 import psutil
 
-from insight import access, ingest, models, planner, retrieval, semantic, service, snapshot, state
+from insight import access, ingest, models, planner, retrieval, semantic, service, snapshot, split, state
 from insight.synthetic import CATALOGUE, HEADERS, REASONS, REGIONS
 
 # What template.yaml gives each function.
@@ -184,12 +185,74 @@ def crowd(path, users, seconds):
     return {"users": users, "answers per second": round(len(samples) / seconds, 1), **spread(samples), **outcomes}
 
 
+ROW_QUERIES = {      # no summary has these, so a split snapshot reads its monthly files
+    "product by channel, one quarter": dict(metrics=["revenue", "orders"], dimensions=["product", "channel"], start="2026-07-01", end="2026-09-30", limit=100),
+    "part of a month, year on year": dict(metrics=["revenue", "orders"], dimensions=["store"], start="2026-09-10", end="2026-09-24", compare="previous_year"),
+    "all rows: supplier by channel, two years": dict(metrics=["orders"], dimensions=["supplier", "channel"], start="2025-01-01", end="2026-11-30"),
+}
+
+
+def compare(root):
+    """One landing batch loaded whole, then split. Both must give the same answers. Run: python -m insight.scale --compare FOLDER
+
+    FOLDER holds clean files: python -m insight.messy make --dirt 0 --lines 10000000 --root FOLDER
+    """
+    def show(name, value):
+        print(f"{name}: {json.dumps(value)}", flush=True)
+    store, truth = snapshot.LocalStore(root), json.loads((root / "summary.json").read_text())
+    if not store.current()[0]:
+        threshold, split.THRESHOLD = split.THRESHOLD, 1 << 60
+        with Peak() as peak:
+            report, = quiet(lambda: ingest.ingest(store, only="0001_history"))
+        split.THRESHOLD = threshold
+        show("load as one file", {"seconds": round(report["ms"] / 1000), "rows": sum(t["rows"] for t in report["tables"].values()), "peak MB": peak.mb})
+    whole = store.path(store.current()[0])
+    folder, copy = store.snapshots / f"{whole.stem}{split.SUFFIX}", root / "copy.db"
+    shutil.rmtree(folder, ignore_errors=True)
+    shutil.copyfile(whole, copy)
+    started = time.perf_counter()
+    with Peak() as peak, closing(sqlite3.connect(copy)) as db:
+        split.build(db, folder)
+    copy.unlink()
+    serve, months = folder / split.SERVE, [p.stat().st_size / 1e6 for p in folder.glob("????-??.db")]
+    show("split", {"seconds": round(time.perf_counter() - started), "peak MB": peak.mb, "one file MB": round(whole.stat().st_size / 1e6), "small file MB": round(serve.stat().st_size / 1e6),
+                   "monthly files": len(months), "largest month MB": round(max(months)), "all months MB": round(sum(months))})
+
+    def run(path, fields):
+        known = semantic.catalogue(path, WHO)
+        with closing(access.restricted(path, WHO)) as db:
+            return semantic.execute(db, semantic.MetricQuery(**fields), WHO, known)
+
+    def measure(path, fields):
+        try:
+            return run(path, fields), timed(lambda: run(path, fields), 5)["p50 ms"]
+        except access.QueryError as exc:
+            return None, f"FAILED: {exc}"
+    for name, fields in {**QUERIES, **ROW_QUERIES}.items():
+        (one, before), (other, after) = measure(whole, fields), measure(serve, fields)
+        same = None
+        if one and other:
+            wanted = fields["metrics"][0]
+            same = len(one["rows"]) == len(other["rows"]) and all(abs((a[wanted] or 0) - (b[wanted] or 0)) <= 1e-9 * abs(a[wanted] or 1) for a, b in zip(one["rows"], other["rows"]))
+        show(name, {"one file ms": before, "split ms": after, "same answer": same, "monthly files read": sum(s.get("files", 0) for s in other["statements"]) if other else None})
+    found = {r["region"]: r["revenue"] for r in run(serve, dict(metrics=["revenue"], dimensions=["region"], start="2025-01-01", end="2026-11-30"))["rows"]}
+    show("largest error against the generator's own totals, in dollars", max(abs(found[r] - v) for r, v in truth["history revenue"].items()))
+    add_passages(serve, 5000)
+    for users in (1, 10):
+        with Peak() as peak:
+            result = quiet(lambda: crowd(serve, users, 8))
+        show("whole questions on the split", result | {"peak MB": peak.mb})
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--compare", type=Path)
     for name, default in dict(lines=200_000, stores=300, products=5000, customers=100_000, passages=5000, seconds=8).items():
         parser.add_argument(f"--{name}", type=int, default=default)
     parser.add_argument("--users", type=int, nargs="+", default=[1, 10])
     options = parser.parse_args()
+    if options.compare:
+        return compare(options.compare)
 
     def show(name, value):
         print(f"{name}: {json.dumps(value) if isinstance(value, dict) else value}", flush=True)
@@ -205,8 +268,8 @@ def main():
             rows = sum(t["rows"] for t in report["tables"].values())
             show(f"load {batch}", {"rows": rows, "rejected": sum(t["rejected"] for t in report["tables"].values()), "seconds": round(elapsed, 1),
                                    "rows per second": round(rows / elapsed), "peak MB": peak.mb, "before MB": round(peak.base / 1e6)})
-        path = store.path(store.current()[0])
-        show("snapshot MB", round(path.stat().st_size / 1e6))
+        path = store.serving(store.current()[0])
+        show("file a server downloads first, MB", round(path.stat().st_size / 1e6))
         known = semantic.catalogue(path, WHO)
 
         def run(fields):

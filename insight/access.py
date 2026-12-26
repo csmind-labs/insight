@@ -12,8 +12,9 @@ QUERY_SECONDS = 3.0
 FINANCE_COLUMNS = {"cost"}
 VIEWS = {
     "sales": "mart_sales", "returns": "mart_returns", "stock": "mart_stock", "targets": "mart_targets",
-    # Monthly summaries of sales. The same rows and columns are hidden in them.
+    # Monthly summaries. The same rows and columns are hidden in them.
     "sales_by_store": "mart_sales_store", "sales_by_category": "mart_sales_category", "sales_by_product": "mart_sales_product",
+    "sales_by_supplier": "mart_sales_supplier", "returns_by_store": "mart_returns_store", "returns_by_product": "mart_returns_product", "stock_by_month": "mart_stock_month",
 }
 FUNCTIONS = {"sum", "count", "avg", "min", "max", "round", "abs", "coalesce", "nullif", "substr", "lower", "upper",
              "like", "date", "strftime", "total", "ifnull", "iif", "length", "rank", "row_number", "lag"}
@@ -79,7 +80,7 @@ def restricted(path, who):
     whose random name changes on every connection.
     """
     db = trusted(path)
-    present = {name for name, in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}      # older snapshots lack the summaries
+    present = {name for name, in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}      # older snapshots lack the summaries, and split ones the rows
     gates = {f"gate_{secrets.token_hex(16)}": view for view, table in VIEWS.items() if table in present}
     regions = ",".join(f"'{r}'" for r in who.regions if r in REGIONS) or "NULL"
     for gate, view in gates.items():

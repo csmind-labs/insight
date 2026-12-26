@@ -82,7 +82,7 @@ def describe(known, who, text=""):
         "metric_sources": {n: m.source for n, m in semantic.METRICS.items()},
         "filter_values": {name: shortlist(values, text) for name, values in known["values"].items()},
         "coverage": [known["first"].isoformat(), known["last"].isoformat()],
-        "sql_views": {"sales": "date, month, quarter, region, store, channel, segment, product, category, supplier, order_id, quantity, gross_revenue, revenue, returned_units",
+        "sql_views": semantic.summary_views(who) if known.get("split") else {"sales": "date, month, quarter, region, store, channel, segment, product, category, supplier, order_id, quantity, gross_revenue, revenue, returned_units",
                       "returns": "date, month, quarter, region, store, channel, segment, product, category, supplier, return_reason, quantity, refund",
                       "stock": "date, month, quarter, region, store, product, category, supplier, on_hand, days_out_of_stock",
                       "targets": "date, month, quarter, region, category, revenue_target"},

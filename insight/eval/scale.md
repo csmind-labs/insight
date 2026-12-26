@@ -26,5 +26,4 @@ The first load is slower and the snapshot larger because monthly summaries are n
 
 - **Slowest query measured:** orders by supplier over two years took 2.7 s against a 3 s limit. A slower machine would refuse it with an error, not return a partial answer.
 - **Daily loads rebuild everything.** 4,437 new rows take 60 s because the whole snapshot is copied and its marts rebuilt. The time grows with history, not with the batch.
-- **Every new API instance downloads the whole snapshot** before its first answer. At 761 MB this could exceed the 29 s request limit and needs measuring on Lambda.
-- **Not tested above 2 million sales lines.** Well beyond that, move the tables to a warehouse (decision 5).
+- **Every new API instance downloaded the whole snapshot** before its first answer. Large snapshots are now [published in parts](split.md), tested at 10 million sales lines. The table above is from before that change.

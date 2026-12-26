@@ -5,9 +5,11 @@ Each landing batch is applied to a copy of the current snapshot:
     verify manifest -> validate rows -> upsert -> index documents
     -> rebuild marts -> quality checks -> publish
 
-Bad rows go to ``quarantine`` with a reason. A batch with too many of them, a
-missing file or a failed quality check is abandoned, and readers keep the
-previous snapshot.
+A value with only one possible meaning ("$50.80", "COMPLETED") is repaired and
+counted. Other bad rows go to ``quarantine`` with a reason. Rows waiting for a
+parent, such as a sale whose order is late, are tried again on every later
+load. A batch with too many bad rows, a missing file or a failed quality check
+is abandoned, and readers keep the previous snapshot.
 """
 import csv
 import hashlib
@@ -16,16 +18,24 @@ import re
 import shutil
 import sqlite3
 import time
+from collections import Counter
 from contextlib import closing
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from difflib import SequenceMatcher
+from itertools import combinations
 from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from app.services import guard, observability
-from insight import models
-from insight.synthetic import HEADERS
+from insight import models, split
+from insight.synthetic import HEADERS, REASONS
 
 MAX_REJECTED = 0.02
+MAX_UNITS = 1000           # of one product in one sale
+BULK_UNITS = 99            # above this only a trade customer is believed, and the sale is listed in the warnings
+MAX_PRICE_RATIO = 5        # a unit price this many times the list price is refused
+WAITING, REPEATED = "unknown reference", "exact duplicate row"
+UNKNOWN_CUSTOMER = "UNKNOWN"
 SCHEMA = """
 CREATE TABLE stores(store_id TEXT PRIMARY KEY, store_name TEXT NOT NULL, region TEXT NOT NULL);
 CREATE TABLE products(product_id TEXT PRIMARY KEY, product_name TEXT NOT NULL, category TEXT NOT NULL,
@@ -50,7 +60,8 @@ CREATE TABLE quarantine(batch TEXT, source TEXT, row_number INT, reason TEXT, re
 """
 MARTS = """
 DROP TABLE IF EXISTS mart_sales; DROP TABLE IF EXISTS mart_returns; DROP TABLE IF EXISTS mart_stock; DROP TABLE IF EXISTS mart_targets; DROP TABLE IF EXISTS catalogue;
-DROP TABLE IF EXISTS mart_sales_store; DROP TABLE IF EXISTS mart_sales_category; DROP TABLE IF EXISTS mart_sales_product;
+DROP TABLE IF EXISTS mart_sales_store; DROP TABLE IF EXISTS mart_sales_category; DROP TABLE IF EXISTS mart_sales_product; DROP TABLE IF EXISTS mart_sales_supplier;
+DROP TABLE IF EXISTS mart_returns_store; DROP TABLE IF EXISTS mart_returns_product; DROP TABLE IF EXISTS mart_stock_month;
 CREATE TABLE mart_sales AS SELECT o.order_date AS date, substr(o.order_date,1,7) AS month, {quarter_o} AS quarter, s.region, s.store_name AS store,
   o.channel, c.segment, p.product_name AS product, p.category, p.supplier, o.order_id, l.quantity,
   l.quantity*l.unit_price AS gross_revenue, l.quantity*l.unit_price*(1-l.discount_pct/100.0) AS revenue,
@@ -73,6 +84,14 @@ CREATE TABLE mart_sales_category AS SELECT month||'-01' AS date, month, quarter,
   SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(revenue) AS revenue, SUM(cost) AS cost, SUM(returned_units) AS returned_units FROM mart_sales GROUP BY month, region, store, channel, segment, category;
 CREATE TABLE mart_sales_product AS SELECT month||'-01' AS date, month, quarter, region, product, category, supplier, COUNT(DISTINCT order_id) AS orders,
   SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(revenue) AS revenue, SUM(cost) AS cost, SUM(returned_units) AS returned_units FROM mart_sales GROUP BY month, region, product, category, supplier;
+CREATE TABLE mart_sales_supplier AS SELECT month||'-01' AS date, month, quarter, region, supplier, COUNT(DISTINCT order_id) AS orders,
+  SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(revenue) AS revenue, SUM(cost) AS cost, SUM(returned_units) AS returned_units FROM mart_sales GROUP BY month, region, supplier;
+CREATE TABLE mart_returns_store AS SELECT month||'-01' AS date, month, quarter, region, store, channel, segment, category,
+  SUM(quantity) AS quantity, SUM(refund) AS refund FROM mart_returns GROUP BY month, region, store, channel, segment, category;
+CREATE TABLE mart_returns_product AS SELECT month||'-01' AS date, month, quarter, region, product, category, supplier, return_reason,
+  SUM(quantity) AS quantity, SUM(refund) AS refund FROM mart_returns GROUP BY month, region, product, category, supplier, return_reason;
+CREATE TABLE mart_stock_month AS SELECT month||'-01' AS date, month, quarter, region, store, product, category, supplier,
+  SUM(days_out_of_stock) AS days_out_of_stock, COUNT(*) AS shelf_weeks FROM mart_stock GROUP BY month, region, store, product, category, supplier;
 CREATE TABLE catalogue AS
 SELECT DISTINCT region, 'region' AS name, region AS value FROM mart_sales
   UNION ALL SELECT DISTINCT region, 'category' AS name, category AS value FROM mart_sales
@@ -123,6 +142,14 @@ def day(value):
     return date.fromisoformat(value).isoformat()
 
 
+def past(value):
+    """A day that has happened. One day of slack covers time zones."""
+    parsed = date.fromisoformat(value)
+    if parsed > date.today() + timedelta(days=1):
+        raise ValueError(f"{parsed} is in the future")
+    return parsed.isoformat()
+
+
 def month(value):
     return date.fromisoformat(value + "-01").isoformat()[:7]
 
@@ -134,19 +161,145 @@ def required(value):
     return value
 
 
+def ident(value):
+    value = required(value)
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]*", value):
+        raise ValueError(f"'{value[:30]}' is not a valid ID")
+    return value
+
+
+def category(value):
+    value = required(value)
+    if value[0].islower():
+        raise ValueError("category must start with a capital letter")
+    return value
+
+
+def email(value):
+    """Optional: no figure uses it, so a missing address must not cost us the customer's sales."""
+    value = guard.clean(value)
+    if value and not re.fullmatch(r"[^@\s]+@[^@\s]+", value):
+        raise ValueError("not an email address")
+    return value or None
+
+
+def percent(value):
+    parsed = number(0, 100)(value)
+    if 0 < parsed < 1:
+        raise ValueError(f"{parsed} looks like a fraction, not a percentage")
+    return parsed
+
+
 REGION = one_of("North", "South", "East", "West")
+MONEY = number(0, 1e5)
 RULES = {
-    "stores": (required, required, REGION),
-    "products": (required, required, required, required, number(0, 1e5), number(0, 1e5)),
-    "customers": (required, one_of("Consumer", "Trade", "Member"), required),
-    "orders": (required, day, required, one_of("Store", "Online"), required, one_of("completed", "cancelled"),
+    "stores": (ident, required, REGION),
+    "products": (ident, required, category, required, MONEY, MONEY),
+    "customers": (ident, one_of("Consumer", "Trade", "Member"), email),
+    "orders": (ident, past, ident, one_of("Store", "Online"), ident, one_of("completed", "cancelled"),
                lambda v: datetime.fromisoformat(v).isoformat()),
-    "order_lines": (required, number(1, 99, int), required, number(1, 1000, int), number(0, 1e5), number(0, 100)),
-    "returns": (required, required, number(1, 99, int), day, number(1, 1000, int), required),
-    "stock": (day, required, required, number(0, 1e6, int), number(0, 7, int)),
-    "targets": (month, REGION, required, number(0, 1e9)),
+    "order_lines": (ident, number(1, 99, int), ident, number(1, MAX_UNITS, int), MONEY, percent),
+    "returns": (ident, ident, number(1, 99, int), past, number(1, MAX_UNITS, int), one_of(*REASONS, "Unrecognised")),
+    "stock": (day, ident, ident, number(0, 1e6, int), number(0, 7, int)),
+    "targets": (month, REGION, category, number(0, 1e9)),
 }
 KEYS = {"stores": 1, "products": 1, "customers": 1, "orders": 1, "order_lines": 2, "returns": 1, "stock": 3, "targets": 3}
+
+
+# --- repairs --------------------------------------------------------------
+# Tried only after a value breaks its rule, and the result must then pass it.
+
+def alias(default=None, **names):
+    names = {name.replace("_", " "): value for name, value in names.items()}
+    return lambda value, record: names.get(guard.clean(value).replace("-", " ").lower(), default or value)
+
+
+def upper(value, record):
+    return guard.clean(value).upper()
+
+
+def whole(value, record):
+    return re.sub(r"^(\d+)\.0+$", r"\1", value.strip())
+
+
+def money(value, record):
+    """'$1,149.00' and '149,00'. Any other currency symbol is a different amount, so it stays refused."""
+    value = value.strip().removeprefix("$").strip()
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", value):
+        return value.replace(",", "")
+    return re.sub(r"^(\d+),(\d{1,2})$", r"\1.\2", value)
+
+
+def written_day(value, record):
+    """'Jul 14 2026', or 14/07/2026. A date that reads two ways, like 03/04, needs the order's own timestamp to settle it."""
+    value = value.strip()
+    for form in ("%b %d %Y", "%d %b %Y"):
+        try:
+            return datetime.strptime(value, form).date().isoformat()
+        except ValueError:
+            pass
+    parts = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})", value)
+    readings = set()
+    for d, m in ((parts[1], parts[2]), (parts[2], parts[1])) if parts else ():
+        try:
+            readings.add(date(int(parts[3]), int(m), int(d)).isoformat())
+        except ValueError:
+            pass
+    if len(readings) == 1:
+        return readings.pop()
+    return record[6][:10] if len(record) == 7 and record[6][:10] in readings else value
+
+
+REPAIRS = {
+    ("stores", "region"): alias(n="North", s="South", e="East", w="West", north="North", south="South", east="East", west="West"),
+    ("customers", "segment"): alias(consumer="Consumer", trade="Trade", member="Member"),
+    ("customers", "email"): lambda value, record: "",
+    ("orders", "order_date"): written_day, ("returns", "return_date"): written_day,
+    ("orders", "status"): alias(completed="completed", cancelled="cancelled", canceled="cancelled"),
+    ("orders", "channel"): alias(web="Online", website="Online", online="Online", store="Store", in_store="Store", instore="Store"),
+    # A sale with no customer still happened. It counts, under a customer called Unknown.
+    ("orders", "customer_id"): lambda value, record: upper(value, record) or UNKNOWN_CUSTOMER,
+    ("returns", "reason"): alias("Unrecognised", **{reason.lower().replace(" ", "_"): reason for reason in REASONS}),
+}
+for _table, _columns in HEADERS.items():
+    for _column in _columns:
+        for _names, _repair in ((("store_id", "product_id", "customer_id", "order_id", "return_id"), upper), (("unit_price", "list_price", "unit_cost", "revenue_target"), money),
+                                (("quantity", "line_no", "on_hand", "days_out_of_stock"), whole), (("category",), lambda v, r: guard.clean(v)[:1].upper() + guard.clean(v)[1:])):
+            if _column in _names:
+                REPAIRS.setdefault((_table, _column), _repair)
+
+
+def parse(table, record):
+    """(valid row, names of the columns repaired), or ValueError."""
+    columns, row, repaired = HEADERS[table], [], []
+    if len(record) != len(columns):
+        raise ValueError(f"expected {len(columns)} values, found {len(record)}")
+    for column, rule, value in zip(columns, RULES[table], record):
+        try:
+            row.append(rule(value))
+        except ValueError as exc:
+            try:
+                row.append(rule(REPAIRS[table, column](value, record)))
+                repaired.append(column)
+            except (KeyError, ValueError):
+                raise ValueError(f"{column}: {exc}") from None
+    return row, repaired
+
+
+def compare(db, table, row, prices):
+    """Checks that need another table. Each value can be valid alone and still be wrong."""
+    if table == "order_lines" and row[4] > MAX_PRICE_RATIO * prices.get(row[2], row[4]):
+        raise ValueError(f"unit_price: {row[4]} is over {MAX_PRICE_RATIO} times the list price")
+    if table == "order_lines" and row[3] > BULK_UNITS:
+        buyer = db.execute("SELECT segment FROM orders JOIN customers USING(customer_id) WHERE order_id=?", row[:1]).fetchone()
+        if buyer and buyer[0] != "Trade":      # no order yet: the row waits, and is checked again when it arrives
+            raise ValueError(f"quantity: {row[3]} units is a bulk sale, but the customer is {buyer[0]}, not Trade")
+    if table == "returns":
+        sold = db.execute("SELECT l.quantity, o.order_date FROM order_lines l JOIN orders o USING(order_id) WHERE l.order_id=? AND l.line_no=?", row[1:3]).fetchone()
+        if sold and row[4] > sold[0]:
+            raise ValueError(f"returns {row[4]} units but {sold[0]} were sold")
+        if sold and row[3] < sold[1]:
+            raise ValueError(f"return_date: {row[3]} is before the sale")
 
 
 def read_rows(path):
@@ -166,39 +319,94 @@ def load_table(db, batch, table, path, declared):
         total = sum(1 for _ in reader)
     if total != declared:
         raise BatchRejected(f"{path.name}: manifest declares {declared} rows, file has {total}")
+    statement, prices = upsert(table), list_prices(db, table)
+    if table == "orders":
+        db.execute("INSERT OR IGNORE INTO customers VALUES(?,'Unknown',NULL)", (UNKNOWN_CUSTOMER,))
+    counts = {"rows": total, "applied": 0, "rejected": 0, "ignored": 0, "repeated": 0, "repaired": 0, "recovered": 0}
+    repairs, seen = Counter(), set()
+    for line, record in enumerate(read_rows(path), 2):
+        try:
+            row, repaired = parse(table, record)
+            fingerprint = hash(tuple(row))      # 64 bits: keeping whole rows took gigabytes on large files
+            if fingerprint in seen:
+                raise ValueError(REPEATED)
+            seen.add(fingerprint)
+            compare(db, table, row, prices)
+            counts["applied" if db.execute(statement, row).rowcount else "ignored"] += 1
+            if repaired:
+                counts["repaired"] += 1
+                repairs.update(repaired)
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            reason = WAITING if "FOREIGN KEY" in str(exc) else str(exc)
+            # Skipping a repeat loses nothing, so it says nothing about whether the file can be trusted.
+            counts["repeated" if reason == REPEATED else "rejected"] += 1
+            db.execute("INSERT INTO quarantine VALUES(?,?,?,?,?)", (batch, path.name, line, reason, json.dumps(record)))
+    if counts["rejected"] > max(10, MAX_REJECTED * total):
+        raise BatchRejected(f"{path.name}: {counts['rejected']} of {total} rows were rejected")
+    return counts | {"repairs": dict(repairs)}
+
+
+def upsert(table, replace=True):
     columns, key = HEADERS[table], HEADERS[table][:KEYS[table]]
     updates = ",".join(f"{c}=excluded.{c}" for c in columns if c not in key)
     # A replayed old message must not undo a newer correction.
     newer = " WHERE excluded.updated_at > orders.updated_at" if table == "orders" else ""
-    statement = (f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('?' * len(columns))}) "
-                 f"ON CONFLICT({','.join(key)}) DO UPDATE SET {updates}{newer}")
-    counts, seen = {"rows": total, "applied": 0, "rejected": 0, "ignored": 0}, set()
-    for line, record in enumerate(read_rows(path), 2):
+    return (f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('?' * len(columns))}) "
+            f"ON CONFLICT({','.join(key)}) DO " + (f"UPDATE SET {updates}{newer}" if replace or newer else "NOTHING"))
+
+
+def list_prices(db, table):
+    return dict(db.execute("SELECT product_id, list_price FROM products")) if table == "order_lines" else {}
+
+
+def recover(db, batch, table):
+    """Try rows from earlier batches again: their order, product or customer may have arrived since."""
+    held = db.execute("SELECT rowid, record FROM quarantine WHERE source=? AND reason=? AND batch<>? ORDER BY rowid DESC", (f"{table}.csv", WAITING, batch)).fetchall()
+    # Newest first, never over a stored row: anything already there arrived later than these did.
+    statement, prices, recovered = upsert(table, replace=False), list_prices(db, table) if held else {}, 0
+    for rowid, record in held:
         try:
-            if len(record) != len(columns):
-                raise ValueError(f"expected {len(columns)} values, found {len(record)}")
-            row = []
-            for column, rule, value in zip(columns, RULES[table], record):
-                try:
-                    row.append(rule(value))
-                except ValueError as exc:
-                    raise ValueError(f"{column}: {exc}") from None
-            fingerprint = hash(tuple(row))      # 64 bits: keeping whole rows took gigabytes on large files
-            if fingerprint in seen:
-                raise ValueError("exact duplicate row")
-            seen.add(fingerprint)
-            if table == "returns":
-                sold = db.execute("SELECT quantity FROM order_lines WHERE order_id=? AND line_no=?", row[1:3]).fetchone()
-                if sold and row[4] > sold[0]:
-                    raise ValueError(f"returns {row[4]} units but {sold[0]} were sold")
-            counts["applied" if db.execute(statement, row).rowcount else "ignored"] += 1
+            row, _ = parse(table, json.loads(record))
+            compare(db, table, row, prices)
+            stored = db.execute(statement, row).rowcount
         except (ValueError, sqlite3.IntegrityError) as exc:
-            reason = "unknown reference" if "FOREIGN KEY" in str(exc) else str(exc)
-            counts["rejected"] += 1
-            db.execute("INSERT INTO quarantine VALUES(?,?,?,?,?)", (batch, path.name, line, reason, json.dumps(record)))
-    if counts["rejected"] > max(10, MAX_REJECTED * total):
-        raise BatchRejected(f"{path.name}: {counts['rejected']} of {total} rows were rejected")
-    return counts
+            if "FOREIGN KEY" not in str(exc):
+                db.execute("UPDATE quarantine SET reason=? WHERE rowid=?", (str(exc), rowid))
+            continue
+        if stored:
+            db.execute("DELETE FROM quarantine WHERE rowid=?", (rowid,))
+            recovered += 1
+        else:
+            db.execute("UPDATE quarantine SET reason='a later row was already stored' WHERE rowid=?", (rowid,))
+    return recovered
+
+
+def load_tables(db, batch, folder, declared):
+    """Parents before children, so a late order can release its sales, and they their returns."""
+    report = {}
+    for table in HEADERS:
+        name = f"{table}.csv"
+        if name in declared:
+            if not (folder / name).exists():
+                raise BatchRejected(f"{name} is in the manifest but missing")
+            report[table] = load_table(db, batch, table, folder / name, declared[name]["rows"])
+        recovered = recover(db, batch, table)
+        if recovered:
+            report.setdefault(table, {"rows": 0, "applied": 0, "rejected": 0, "ignored": 0, "repeated": 0, "repaired": 0, "repairs": {}})["recovered"] = recovered
+    return report
+
+
+def warnings(db):
+    """Things that may be wrong but cannot be decided here. They are reported, never changed."""
+    stored = db.execute("SELECT COUNT(*) FROM order_lines").fetchone()[0]
+    held = db.execute("SELECT COUNT(*) FROM quarantine WHERE source='order_lines.csv' AND reason<>?", (REPEATED,)).fetchone()[0]
+    shared = db.execute("SELECT COUNT(email) - COUNT(DISTINCT lower(email)) FROM customers").fetchone()[0]
+    names = [r[0] for r in db.execute("SELECT DISTINCT supplier FROM products ORDER BY 1 LIMIT 200")]
+    alike = [pair for pair in combinations(names, 2) if re.sub(r"\d", "", pair[0]) != re.sub(r"\d", "", pair[1])
+             and SequenceMatcher(None, *map(str.lower, pair)).ratio() >= .85]
+    bulk = db.execute("SELECT COUNT(*) FROM order_lines WHERE quantity>?", (BULK_UNITS,)).fetchone()[0]
+    return {f"trade sales over {BULK_UNITS} units": bulk, "sales lines held back": held, "percent of sales lines held back": round(100 * held / max(1, stored + held), 2),
+            "customers sharing an email": shared, "supplier names that look alike": alike[:20]}
 
 
 # --- documents -----------------------------------------------------------
@@ -296,7 +504,11 @@ CHECKS = {
         FROM order_lines l JOIN orders o USING(order_id) WHERE o.status='completed'),0)) < 0.01""",
     "join did not duplicate lines": """SELECT (SELECT COUNT(*) FROM mart_sales) = (SELECT COUNT(*) FROM order_lines JOIN orders USING(order_id) WHERE status='completed')""",
     "monthly summaries match the sales mart": """SELECT MAX(ABS(total - (SELECT COALESCE(SUM(revenue),0) FROM mart_sales))) < 0.01 FROM (
-        SELECT COALESCE(SUM(revenue),0) AS total FROM mart_sales_store UNION ALL SELECT COALESCE(SUM(revenue),0) FROM mart_sales_category UNION ALL SELECT COALESCE(SUM(revenue),0) FROM mart_sales_product)""",
+        SELECT COALESCE(SUM(revenue),0) AS total FROM mart_sales_store UNION ALL SELECT COALESCE(SUM(revenue),0) FROM mart_sales_category UNION ALL SELECT COALESCE(SUM(revenue),0) FROM mart_sales_product
+        UNION ALL SELECT COALESCE(SUM(revenue),0) FROM mart_sales_supplier)""",
+    "monthly summaries match returns and stock": """SELECT ABS((SELECT TOTAL(refund) FROM mart_returns_store) - (SELECT TOTAL(refund) FROM mart_returns)) < 0.01
+        AND ABS((SELECT TOTAL(refund) FROM mart_returns_product) - (SELECT TOTAL(refund) FROM mart_returns)) < 0.01
+        AND (SELECT TOTAL(shelf_weeks) FROM mart_stock_month) = (SELECT COUNT(*) FROM mart_stock) AND (SELECT TOTAL(days_out_of_stock) FROM mart_stock_month) = (SELECT TOTAL(days_out_of_stock) FROM mart_stock)""",
     "returns never exceed sales": "SELECT NOT EXISTS(SELECT 1 FROM mart_sales WHERE returned_units > quantity)",
     "every region traded in the latest month": """SELECT COUNT(DISTINCT region)=4 FROM mart_sales WHERE month=(SELECT MAX(month) FROM mart_sales)""",
     "text and vector indexes agree": "SELECT (SELECT COUNT(*) FROM chunks)=(SELECT COUNT(*) FROM chunk_text)",
@@ -325,16 +537,11 @@ def apply(db, batch, folder):
     unknown = [name for name in declared if name.removesuffix(".csv") not in HEADERS]
     if unknown:
         raise BatchRejected(f"Unexpected files in the manifest: {', '.join(unknown)}")
-    report = {"tables": {}}
-    for table in HEADERS:     # parents before children
-        name = f"{table}.csv"
-        if name in declared:
-            if not (folder / name).exists():
-                raise BatchRejected(f"{name} is in the manifest but missing")
-            report["tables"][table] = load_table(db, batch, table, folder / name, declared[name]["rows"])
+    report = {"tables": load_tables(db, batch, folder, declared)}
     report["documents"] = load_documents(db, batch, folder)
     db.executescript(MARTS)
     report["checks"] = run_checks(db)
+    report["warnings"] = warnings(db)
     return report
 
 
@@ -349,7 +556,7 @@ def ingest(store, only=None):
         folder = store.fetch(batch)
         content = batch_hash(folder)
         with TemporaryDirectory() as tmp:
-            candidate = Path(tmp) / "candidate.db"
+            candidate, parts = Path(tmp) / "candidate.db", None
             if version:
                 shutil.copyfile(store.path(version), candidate)
             with closing(sqlite3.connect(candidate)) as db:
@@ -370,12 +577,15 @@ def ingest(store, only=None):
                     observability.log("insight_ingest", batch, level="ERROR", outcome="rejected", detail=str(exc))
                     observability.metric("InsightBatchRejected", 1)
                     raise
+                if split.size(db) > split.THRESHOLD:
+                    parts = split.build(db, Path(tmp) / "parts")
                 db.execute("VACUUM")
-            new = f"{batch}-{content[:8]}"
-            store.publish(candidate, new, token)
+            new = f"{batch}-{content[:8]}{split.SUFFIX if parts else ''}"
+            store.publish(candidate, new, token, parts)
         rejected = sum(t["rejected"] for t in report["tables"].values())
         elapsed = round((time.perf_counter() - started) * 1000)
-        observability.log("insight_ingest", batch, outcome="published", version=new, rejected=rejected, ms=elapsed)
+        observability.log("insight_ingest", batch, outcome="published", version=new, rejected=rejected, ms=elapsed,
+                          held=report["warnings"]["sales lines held back"])
         observability.metric("InsightRowsRejected", rejected)
         reports.append({"batch": batch, "version": new, "ms": elapsed, **report})
     return reports

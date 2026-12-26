@@ -6,6 +6,8 @@ model cannot get a formula wrong.
 """
 import calendar
 import re
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -13,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from insight import access
+from insight import access, snapshot, split
 
 
 @dataclass(frozen=True)
@@ -57,10 +59,18 @@ TIME = ("month", "quarter")
 # Smallest first. An order has one store, channel and segment, so its count adds up
 # across those. It can span categories and products, so summaries by category or
 # product may count orders only when the answer is for each one separately.
-SUMMARIES = {"sales_by_store": {*TIME, "region", "store", "channel", "segment"},
-             "sales_by_category": {*TIME, "region", "store", "channel", "segment", "category"},
-             "sales_by_product": {*TIME, "region", "category", "product", "supplier"}}
+SUMMARIES = {"sales_by_supplier": ("sales", {*TIME, "region", "supplier"}),
+             "sales_by_store": ("sales", {*TIME, "region", "store", "channel", "segment"}),
+             "sales_by_category": ("sales", {*TIME, "region", "store", "channel", "segment", "category"}),
+             "sales_by_product": ("sales", {*TIME, "region", "category", "product", "supplier"}),
+             "returns_by_store": ("returns", {*TIME, "region", "store", "channel", "segment", "category"}),
+             "returns_by_product": ("returns", {*TIME, "region", "category", "product", "supplier", "return_reason"}),
+             "stock_by_month": ("stock", {*TIME, "region", "category", "store", "product", "supplier"})}
+SEPARATE = {"sales_by_supplier": "supplier", "sales_by_category": "category", "sales_by_product": "product"}
 COUNT_ORDERS = "COUNT(DISTINCT order_id)"
+STORED = {COUNT_ORDERS: "SUM(orders)", "COUNT(*)": "SUM(shelf_weeks)"}      # what the summaries hold instead of a count
+# Every formula is built from these, and each adds up across months: an order and a shelf-week have one date.
+ADDS_UP = re.compile(r"SUM\(\w+\)|COUNT\(DISTINCT order_id\)|COUNT\(\*\)")
 Dimension = Literal["month", "quarter", "region", "category", "store", "product", "supplier", "channel", "segment", "return_reason"]
 
 
@@ -112,7 +122,7 @@ def catalogue(path, who):
         with closing(access.trusted(path)) as db:
             stored = db.execute("SELECT 1 FROM sqlite_master WHERE name='catalogue'").fetchone()
             if stored:
-                _catalogues[key] = stored_catalogue(db, who)
+                _catalogues[key] = stored_catalogue(db, who) | ({"split": path} if str(path).endswith(split.SERVE) else {})
         if not stored:       # a snapshot from before the loader wrote this table
             with closing(access.restricted(path, who)) as db:
                 _catalogues[key] = read_catalogue(db)
@@ -125,7 +135,8 @@ def stored_catalogue(db, who):
     dates = []
     for name, value in db.execute(f"SELECT DISTINCT name, value FROM catalogue WHERE region IN ({','.join('?' * len(who.regions))}) ORDER BY 1, 2", who.regions):
         (dates if name in ("first", "last") else values[name]).append(value)
-    return {"summaries": True, "values": values, "first": date.fromisoformat(min(dates)), "last": date.fromisoformat(max(dates))}
+    tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return {"summaries": {view for view in SUMMARIES if access.VIEWS[view] in tables}, "values": values, "first": date.fromisoformat(min(dates)), "last": date.fromisoformat(max(dates))}
 
 
 def read_catalogue(db):
@@ -172,23 +183,63 @@ def comparison_window(start, end, compare):
     return start - (end - start) - timedelta(days=1), start - timedelta(days=1)
 
 
-def summary(names, query, start, end, known):
-    """A monthly summary that gives exactly the same answer as the sales rows, if there is one."""
+def summary(source, names, query, start, end, known):
+    """A monthly summary that gives exactly the same answer as the rows, if there is one."""
     whole = (start.day == 1 or start <= known["first"]) and (end == month_end(end) or end >= known["last"])
     if not whole or not known.get("summaries"):
         return None
     ordered = any(COUNT_ORDERS in METRICS[n].sql for n in names)
     single = {*query.dimensions, *(name for name, values in query.filters.items() if len(values) == 1)}
-    counts = {"sales_by_store": True, "sales_by_category": "category" in single, "sales_by_product": "product" in single}
-    return next((view for view, columns in SUMMARIES.items() if {*query.dimensions, *query.filters} <= columns and (not ordered or counts[view])), None)
+    return next((view for view, (origin, columns) in SUMMARIES.items() if origin == source and view in known["summaries"]
+                 and {*query.dimensions, *query.filters} <= columns and (not ordered or SEPARATE.get(view) in {None, *single})), None)
+
+
+def summary_views(who):
+    """What a model may query in a split snapshot, where the rows are not in the file it reads."""
+    measures = {"sales": "orders, quantity, gross_revenue, revenue, returned_units", "returns": "quantity, refund", "stock": "days_out_of_stock, shelf_weeks"}
+    return {view: f"date (first of the month), {', '.join(sorted(columns))}, {measures[source]}" for view, (source, columns) in SUMMARIES.items()} | {
+        "targets": "date, month, quarter, region, category, revenue_target"}
 
 
 def compile_sql(source, names, query, start, end, known):
-    dimensions, formulas = query.dimensions, {n: METRICS[n].sql for n in names}
-    if source == "sales" and (view := summary(names, query, start, end, known)):
+    formulas = {n: METRICS[n].sql for n in names}
+    if view := summary(source, names, query, start, end, known):
         source, start = view, start.replace(day=1)      # summary rows are dated the first of the month
-        formulas = {n: sql.replace(COUNT_ORDERS, "SUM(orders)") for n, sql in formulas.items()}
-    selected = [*dimensions, *(f"{sql} AS {n}" for n, sql in formulas.items())]
+        for count, stored in STORED.items():
+            formulas = {n: sql.replace(count, stored) for n, sql in formulas.items()}
+    return statement(source, [f"{sql} AS {n}" for n, sql in formulas.items()], query, start, end)
+
+
+def by_month(source, names, query, start, end, who, known):
+    """Rows of a split snapshot: the same query on each month's file, then the parts added up."""
+    formulas = [METRICS[n].sql for n in names]
+    parts = list(dict.fromkeys(ADDS_UP.findall(" ".join(formulas))))
+    sql, params = statement(source, parts, query, start, end)
+    count = (end.year - start.year) * 12 + end.month - start.month + 1
+    try:
+        paths = snapshot.months(known["split"], [add_months(start.replace(day=1), n).isoformat()[:7] for n in range(count)])
+    except snapshot.TooMuch as exc:
+        raise access.QueryError("That needs every sale over too many months. Ask about fewer months, or whole months with one breakdown") from exc
+
+    def read(path):
+        with closing(access.restricted(path, who)) as db:
+            return access.run(db, sql, params, access.MAX_GROUPS)
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(read, paths))
+    columns = [f"d{n}" for n in range(len(query.dimensions))]
+    keys, held = ", ".join(columns), columns + [f"p{n}" for n in range(len(parts))]
+    combined = [ADDS_UP.sub(lambda m: f"SUM(p{parts.index(m[0])})", formula) for formula in formulas]
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(f"CREATE TABLE parts({', '.join(held)})")
+        for _, rows, _ in results:
+            db.executemany(f"INSERT INTO parts VALUES({', '.join('?' * len(held))})", rows)
+        rows = db.execute(f"SELECT {', '.join([*columns, *combined])} FROM parts" + (f" GROUP BY {keys}" if keys else "")).fetchmany(access.MAX_GROUPS + 1)
+    return {"sql": sql, "params": params, "files": len(paths)}, [list(r) for r in rows], len(rows) > access.MAX_GROUPS or any(cut for *_, cut in results)
+
+
+def statement(source, measures, query, start, end):
+    dimensions = query.dimensions
+    selected = [*dimensions, *measures]
     where, params = ["date BETWEEN ? AND ?"], [start.isoformat(), end.isoformat()]
     for name, values in query.filters.items():
         where.append(f"{name} IN ({','.join('?' * len(values))})")
@@ -236,9 +287,12 @@ def execute(db, query, who, known):
         merged = {}
         for source in query.sources():
             names = [n for n in query.base_metrics() if METRICS[n].source == source]
-            sql, params = compile_sql(source, names, query, first, last, known)
-            statements.append({"sql": sql, "params": params})
-            _, rows, truncated = access.run(db, sql, params, access.MAX_GROUPS)
+            if known.get("split") and source != "targets" and not summary(source, names, query, first, last, known):
+                ran, rows, truncated = by_month(source, names, query, first, last, who, known)
+            else:
+                sql, params = compile_sql(source, names, query, first, last, known)
+                ran, (_, rows, truncated) = {"sql": sql, "params": params}, access.run(db, sql, params, access.MAX_GROUPS)
+            statements.append(ran)
             if truncated:      # ranking part of the groups would give a wrong answer, not a partial one
                 raise access.QueryError(f"That breakdown has more than {access.MAX_GROUPS:,} groups. Add a filter or use one dimension")
             for row in rows:

@@ -43,7 +43,8 @@ class LargeCatalogueTest(unittest.TestCase):
                  dict(metrics=["orders"], dimensions=["product"], limit=100), dict(metrics=["orders"], dimensions=["supplier"]), dict(metrics=["orders"], filters={"category": ["Home"]}),
                  dict(metrics=["gross_margin", "return_rate", "discount_rate"], dimensions=["product"], limit=100), dict(metrics=["units"], dimensions=["channel", "category"]),
                  dict(metrics=["revenue"], dimensions=["quarter"], filters={"segment": ["Trade"]}), dict(metrics=["revenue"], dimensions=["region"], start=date(2026, 7, 1), end=date(2026, 9, 30), compare="previous_year"),
-                 dict(metrics=["revenue"], dimensions=["region"], start=date(2026, 7, 10), end=date(2026, 9, 12))]
+                 dict(metrics=["revenue"], dimensions=["region"], start=date(2026, 7, 10), end=date(2026, 9, 12)),
+                 dict(metrics=["returned_units", "refunds"], dimensions=["store"]), dict(metrics=["refunds"], dimensions=["return_reason"]), dict(metrics=["out_of_stock_rate"], dimensions=["store", "category"])]
         used = set()
         for fields in cases:
             with self.subTest(fields):
@@ -55,7 +56,7 @@ class LargeCatalogueTest(unittest.TestCase):
                 for a, b in zip(sorted(fast["rows"], key=key), sorted(slow["rows"], key=key), strict=True):
                     for column, value in a.items():
                         self.assertAlmostEqual(value, b[column], places=6) if isinstance(value, float) else self.assertEqual(value, b[column])
-        self.assertEqual(used, {"sales", *semantic.SUMMARIES})      # part of a month and orders by supplier need the rows
+        self.assertEqual(used, {"sales", *semantic.SUMMARIES})      # part of a month needs the rows
 
     def test_summaries_hide_the_same_rows_and_columns(self):
         with closing(access.restricted(self.path, support.WEST)) as db:
@@ -96,7 +97,7 @@ class StoredCatalogueTest(unittest.TestCase):
         path = support.snapshot_path()
         for who in (support.EXECUTIVE, support.ANALYST, support.WEST):
             with closing(access.trusted(path)) as db, closing(access.restricted(path, who)) as views:
-                self.assertEqual(semantic.stored_catalogue(db, who), {"summaries": True, **semantic.read_catalogue(views)})
+                self.assertEqual(semantic.stored_catalogue(db, who), {"summaries": set(semantic.SUMMARIES), **semantic.read_catalogue(views)})
 
 
 if __name__ == "__main__":

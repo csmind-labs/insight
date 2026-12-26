@@ -29,7 +29,7 @@ def active():
             if version is None:
                 raise HTTPException(503, "No data has been loaded yet")
             if version != _current.get("version"):
-                _current.update(version=version, path=store.path(version))
+                _current.update(version=version, path=store.serving(version))
             _current["read"] = time.monotonic()
         return _current["path"], _current["version"]
 

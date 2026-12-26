@@ -99,6 +99,10 @@ Results **without a language model**:
 
 `python -m insight.scale` builds a large retailer and measures loading, queries, search and concurrent users. At 2 million sales lines most questions query in under 200 ms, but this has not been repeated on AWS. [Results and remaining limits](eval/scale.md).
 
+`python -m insight.messy make --lines 10000000` writes messy files at that size (repeats, blanks, mixed dates, late and lost rows) with an answer key, and `check` compares the loader with the key. It found faults the row rules miss. [Results](eval/messy.md).
+
+Above 300 MB, a snapshot is published in parts, so a new server downloads 134 MB instead of 3 GB at 10 million sales lines and fetches a month's rows only when a question needs them. [Results](eval/split.md).
+
 ## Tests
 
 ```powershell

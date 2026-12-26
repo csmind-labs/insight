@@ -32,7 +32,9 @@ Each load builds a new SQLite file and then swaps a pointer. SQL and documents a
 
 The [scale test](eval/scale.md) found that wide questions timed out at 2 million sales lines, and that a "top products" question ranked only the first 200 names. Monthly summary tables now answer whole-month questions, behind the same access rules, and tests check that they give the same answer as the sales rows.
 
-*When to change it:* above roughly 1 GB, with several concurrent writers, or when loads must appear within seconds. Then move tables to Aurora PostgreSQL or Redshift and vectors to pgvector or OpenSearch. Row and column rules would become database policies. `snapshot.py`, `access.py` and `retrieval.py` are the modules that change.
+Above 300 MB the snapshot is [published in parts](eval/split.md): a small file of summaries and documents that every server downloads, and a file of rows for each month, fetched only when a question needs them. Every file goes through the same access layer. The cost is that a question needing the rows of many months at once is refused on AWS.
+
+*When to change it:* when the loader no longer fits on Lambda (it does not at 10 million sales lines), with several concurrent writers, or when loads must appear within seconds. Then move tables to Aurora PostgreSQL or Redshift and vectors to pgvector or OpenSearch. Row and column rules would become database policies. `snapshot.py`, `access.py` and `retrieval.py` are the modules that change.
 
 ## 6. LangGraph here, Step Functions for research jobs
 
@@ -44,7 +46,11 @@ If the provider is busy, slow or returns an invalid plan twice, rules plan the q
 
 ## 8. Bad data stops at the door
 
-Rows that break a rule go to quarantine with a reason. A batch is abandoned if more than 2% of a file fails (with an allowance of 10 rows for small files), if a file does not match its manifest, or if the marts do not reconcile to the ledger. An older message cannot overwrite a newer correction. Documents without access roles are rejected, because the alternative is making them public by accident.
+A value with only one possible meaning, such as `$50.80` or `COMPLETED`, is repaired and counted. `03/04/2026` can mean two days, so it is accepted only if the order's own timestamp agrees with one of them. Anything else that breaks a rule goes to quarantine with a reason. A price over 5 times the list price is held as well, and so is a sale of more than 99 units unless the buyer is a trade customer. Trade bulk sales are stored and counted in the load report, because a real one and a typing error look the same.
+
+A [10-million-line messy data test](eval/messy.md) shaped these rules. A sale with no customer now counts under "Unknown", because losing it understates revenue. A sale whose order is late is kept and tried again on every later load. Each load report states the share of sales lines held back.
+
+A batch is abandoned if more than 2% of a file fails (with an allowance of 10 rows for small files), if a file does not match its manifest, or if the marts do not reconcile to the ledger. An older message cannot overwrite a newer correction. Documents without access roles are rejected, because the alternative is making them public by accident.
 
 Instruction-like text in documents is quarantined. That pattern check is easy to evade, so the real protection is that the model can only fill in a typed plan, and decision 2 bounds what any plan can reach.
 
@@ -58,7 +64,7 @@ Each record includes the hash of the one before, so an edit or deletion breaks t
 | --- | --- |
 | Model planning is not measured (the first live run was spoiled by a since-fixed defect) | Repeat the run, write a fresh holdout from real user questions, and gate releases on it |
 | Load tested on a laptop at 2 million sales lines ([results](eval/scale.md)), not on AWS. The first page load took 5.5 s from a cold start with the small sample | Repeat it on Lambda with a large snapshot, measure cold starts, and add provisioned concurrency if needed |
-| A daily load rebuilds the whole snapshot (60 s at that size) | Partition by month, or move the tables to a warehouse |
+| A daily load rebuilds the whole snapshot (60 s at that size). A first load of 10 million lines took 567 s, too close to Lambda's limit | Rebuild only the months that changed, in a container job, or move the tables to a warehouse |
 | Answers must finish within the 30-second gateway limit | Move long questions to a job endpoint, as CSMind research already does |
 | A failed batch blocks the ones after it | Keep the ordering, which corrections rely on, and add a replay tool and an on-call runbook |
 | No personal spending limit | Add per-user daily token quotas on top of gateway throttling |
