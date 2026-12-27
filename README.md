@@ -110,7 +110,7 @@ The measure that will count is shop owners who changed something because of an a
 
 - **Access:** the site needs an account, which I create on request. You can also [run it yourself](#run-it-yourself) without one.
 - **Data:** the live site has a fictional retailer, "Harbour & Pine". All of its data is generated.
-- **Where it runs:** AWS Sydney, with no server or database running while idle.
+- **Where it runs:** AWS Sydney, on services billed by use. There is no server to manage, and a timer keeps one copy of the app warm so the first question is not slow.
 
 | Try asking | What it shows |
 | --- | --- |
