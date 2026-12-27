@@ -5,9 +5,11 @@ Parameters:
   LLMBackend: {Type: String, Default: groq, AllowedValues: [groq, bedrock]}
   GroqModel: {Type: String, Default: openai/gpt-oss-20b}
   GroqKeyParameter: {Type: String, Default: /csmind/groq/api-key, AllowedPattern: '/[a-zA-Z0-9_./-]+'}
+  Planner: {Type: String, Default: local, AllowedValues: [local, auto, rules], Description: 'local is the trained model, auto is the hosted model'}
   AlarmEmail: {Type: String, Default: '', AllowedPattern: '^$|^[^@\s]+@[^@\s]+\.[^@\s]+$'}
 Conditions:
   UseGroq: !Equals [!Ref LLMBackend, groq]
+  TrainedPlanner: !Equals [!Ref Planner, local]
   HasEmail: !Not [!Equals [!Ref AlarmEmail, '']]
 Globals:
   Function:
@@ -105,7 +107,7 @@ Resources:
       # Not in Globals: `aws cloudformation package` ignores it there and uploads this whole folder.
       CodeUri: ../.build/insight.zip
       Handler: insight.lambdas.api
-      MemorySize: 1769      # one full vCPU, which the reranker needs
+      MemorySize: 3008      # 1.7 vCPU and room for the trained planner. New accounts may not go higher
       Timeout: 29
       EphemeralStorage: {Size: 3072}      # the old and new snapshot side by side
       Environment:
@@ -114,6 +116,7 @@ Resources:
           INSIGHT_AUDIT_TABLE: !Ref AuditTrail
           COGNITO_USER_POOL_ID: !Ref Pool
           COGNITO_CLIENT_ID: !Ref PoolClient
+          INSIGHT_PLANNER: !Ref Planner
           LLM_BACKEND: !Ref LLMBackend
           GROQ_MODEL: !Ref GroqModel
           GROQ_KEY_PARAMETER: !Ref GroqKeyParameter
@@ -125,9 +128,13 @@ Resources:
         Health: {Type: HttpApi, Properties: {ApiId: !Ref Gateway, Path: /health, Method: GET, Auth: {Authorizer: NONE}}}
         Read: {Type: HttpApi, Properties: {ApiId: !Ref Gateway, Path: '/v1/{path}', Method: GET}}
         Ask: {Type: HttpApi, Properties: {ApiId: !Ref Gateway, Path: /v1/ask, Method: POST}}
+        # Loading the 400 MB planner takes several seconds, so one copy is kept ready.
+        Warm:
+          Type: Schedule
+          Properties: {Schedule: 'rate(5 minutes)', State: !If [TrainedPlanner, ENABLED, DISABLED], Input: '{"warm": true}'}
       Policies:
         - Statement:
-            - {Effect: Allow, Action: 's3:GetObject', Resource: [!Sub '${Data.Arn}/current.json', !Sub '${Data.Arn}/snapshots/*']}
+            - {Effect: Allow, Action: 's3:GetObject', Resource: [!Sub '${Data.Arn}/current.json', !Sub '${Data.Arn}/snapshots/*', !Sub '${Data.Arn}/planner/*']}
             - {Effect: Allow, Action: ['dynamodb:Query', 'dynamodb:PutItem'], Resource: !GetAtt Memory.Arn}
             # No DeleteItem or BatchWriteItem. Puts are conditional, so the API can only extend a chain.
             - {Effect: Allow, Action: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query', 'dynamodb:Scan'], Resource: [!GetAtt AuditTrail.Arn, !Sub '${AuditTrail.Arn}/index/by-day']}

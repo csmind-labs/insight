@@ -64,11 +64,59 @@ A 0.5B model was [fine-tuned](eval/tuning.md) to plan on the server itself. Befo
 
 *Limit:* the check cannot tell that the model chose a neighbouring measure, such as returned units for return rate.
 
+## 11. Code reads facts, the model reads intent
+
+A [200-question test](eval/wide.md) in everyday wording split the work differently from decision 10. Of 48 misses in the open half, 29 were the app's and 19 the model's. Small models copy facts badly: "5 december 2011" became five days, and "regency cakestand" came back garbled.
+
+So [`reading.py`](reading.py) now reads dates, countries, product names, sorting and unknown words from the question, for every planner. The model decides only what is asked: which measure, what breakdown, a comparison or a reason. With the same model, the open half went from 52 to 94 right. Those questions guided the fixes, so 94 shows that the fixes work and does not predict new questions.
+
+A word the data cannot explain, such as "staff", is named in the reply. Answering with a total would look right and be wrong.
+
+*Cost:* the reader is a set of English patterns, and each has to be written and tested. Another language would need its own.
+
+## 12. A product group is a pattern, not a list
+
+"Mugs" covers 91 products in the test shop. The plan carries `*mugs*`, and [`groups.py`](groups.py) expands it when the query runs. A conversation stores one word, and the answer says how many products were counted.
+
+*Limit:* matching uses words in the name. A name misspelt in the shop's file, such as "SQUARECUSHION", is missed. A category column would be better, and this shop has none.
+
+## 13. The trained model travels separately from the code
+
+The model is 402 MB and Lambda accepts [250 MB unpacked](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html).
+
+| Option | Why not, or why |
+| --- | --- |
+| Container image, up to 10 GB | Adds a registry and a second build path for one file |
+| Shared file system (EFS) | Needs a private network, which then needs a paid route to reach other services |
+| SageMaker or a server of its own | Costs money while idle, and there are few users |
+| **Private S3 bucket, copied when a server starts** | **Chosen.** No new service, and the code package stays as it was |
+
+- [`planner.sha256.json`](planner.sha256.json) in the code pins the exact model. Every file is checked before use, and each model has its own folder, so going back to older code also goes back to its model.
+- Loading starts while Lambda is starting the function. A question waits up to 15 seconds and is then planned by the rules, so a slow start gives a plainer answer and not an error.
+- A timer calls the function every five minutes to keep one copy ready. Provisioned concurrency would be firmer, but is charged by the hour.
+
+*Limit:* the timer keeps one copy warm. A second person asking at the same moment may start a new one.
+
+## 14. Test questions are written first and spent once
+
+- Expected answers come from separate SQL on the raw file in a different database engine (DuckDB), and never from the app's own tables.
+- The 200 questions were fixed before the app saw them, then split at random. The open half may guide fixes. The locked half needs a `--final` flag and is asked once.
+- The first-run score is the one quoted, with later scores labelled as seen.
+- A training example that shares five words in a row with any test question is dropped, once names and dates are masked.
+
+*Limit:* one person wrote both halves and the training phrases.
+
+## 15. Generated questions also test the code
+
+The training generator writes a question together with its correct plan. Passing 3,000 of those through the checker should change nothing. It misjudged about a thousand, and the causes were real faults: "April to June 2014 compared with last year" was read as two separate months, and many new questions were taken for follow-ups. After the fixes about 30 differed, nearly all from random typing slips.
+
+This found more than the hand-written tests did, for no extra data. Trying the app by hand still found three faults that neither had shown, so both are needed.
+
 ## Before production
 
 | Gap | What I would do |
 | --- | --- |
-| Model planning is not measured (the first live run was spoiled by a since-fixed defect) | Repeat the run, write a fresh holdout from real user questions, and gate releases on it |
+| The hosted model's planning is not measured (the first live run was spoiled by a since-fixed defect). The trained planner is ([results](eval/wide.md)) | Repeat the run, write a fresh holdout from real user questions, and gate releases on it |
 | Load tested on a laptop at 2 million sales lines ([results](eval/scale.md)), not on AWS. The first page load took 5.5 s from a cold start with the small sample | Repeat it on Lambda with a large snapshot, measure cold starts, and add provisioned concurrency if needed |
 | A daily load rebuilds the whole snapshot (60 s at that size). A first load of 10 million lines took 567 s, too close to Lambda's limit | Rebuild only the months that changed, in a container job, or move the tables to a warehouse |
 | Answers must finish within the 30-second gateway limit | Move long questions to a job endpoint, as CSMind research already does |

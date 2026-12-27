@@ -21,7 +21,7 @@ def model_dir():
 
 def planner_dir():
     """The fine-tuned planner. Kept apart from the search models, which are packaged for Lambda."""
-    return Path(os.getenv("INSIGHT_PLANNER_MODEL", HERE / "var" / "planner"))
+    return Path(os.getenv("INSIGHT_PLANNER_MODEL", var_dir() / "planner" if on_lambda() else HERE / "var" / "planner"))
 
 
 def bucket():

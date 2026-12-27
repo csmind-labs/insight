@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -126,6 +127,39 @@ class Model(unittest.TestCase):
             (Path(folder) / "sha256.json").write_text(json.dumps({"model.onnx": "0" * 64}))
             with self.assertRaisesRegex(PlanError, "Checksum"):
                 local.load()
+
+    def test_on_lambda_the_pinned_model_is_fetched_and_a_damaged_copy_is_dropped(self):
+        asked = []
+
+        class Bucket:
+            def download_file(self, bucket, key, path):
+                asked.append((bucket, key))
+                Path(path).write_bytes(b"damaged")
+        with tempfile.TemporaryDirectory() as folder, mock.patch("app.services.aws.client", return_value=Bucket()), \
+                mock.patch.dict(os.environ, {"INSIGHT_PLANNER_MODEL": folder, "INSIGHT_BUCKET": "data", "AWS_LAMBDA_FUNCTION_NAME": "api"}):
+            local.load.cache_clear()
+            self.addCleanup(local.load.cache_clear)
+            with self.assertRaisesRegex(PlanError, "Checksum"):
+                local.load()
+            self.assertFalse(local.ready())
+        self.assertEqual({key.split("/")[-1] for _, key in asked}, {"genai_config.json", "model.onnx", "model.onnx.data", "tokenizer.json"})
+        self.assertTrue(all(bucket == "data" and key.startswith(local.stored() + "/") for bucket, key in asked))
+
+    def test_a_question_does_not_wait_for_a_model_that_is_still_loading(self):
+        gate = threading.Event()
+        with mock.patch.object(local, "load", side_effect=lambda: gate.wait(5)), mock.patch.object(local, "_starting", None):
+            with self.assertRaisesRegex(PlanError, "still starting"):
+                local.wait(.01)
+            gate.set()
+            self.assertTrue(local.wait(5))
+
+    def test_the_timer_loads_the_model_and_other_events_are_web_requests(self):
+        from insight import lambdas
+        with mock.patch.object(lambdas, "active") as data, mock.patch.object(local, "wait") as wait, mock.patch.object(lambdas, "_web", return_value="page") as web, \
+                mock.patch.dict(os.environ, {"INSIGHT_PLANNER": "local"}):
+            self.assertEqual(lambdas.api({"warm": True}, None), {"warm": True})
+            self.assertTrue(data.called and wait.called and not web.called)
+            self.assertEqual(lambdas.api({"warm": "true", "rawPath": "/"}, None), "page")
 
 
 if __name__ == "__main__":
