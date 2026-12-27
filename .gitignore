@@ -8,3 +8,4 @@ __pycache__/
 /HANDOFF.md
 /next_steps.md
 .audit/
+.claude/
