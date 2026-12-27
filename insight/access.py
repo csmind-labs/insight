@@ -6,11 +6,15 @@ import time
 from dataclasses import dataclass
 
 REGIONS = ("North", "South", "East", "West")
-MAX_ROWS = 200
+MAX_ROWS = 200              # for SQL a model wrote
+MAX_GROUPS = 50_000         # for metric queries, which must see every group to rank them
 QUERY_SECONDS = 3.0
 FINANCE_COLUMNS = {"cost"}
 VIEWS = {
     "sales": "mart_sales", "returns": "mart_returns", "stock": "mart_stock", "targets": "mart_targets",
+    # Monthly summaries. The same rows and columns are hidden in them.
+    "sales_by_store": "mart_sales_store", "sales_by_category": "mart_sales_category", "sales_by_product": "mart_sales_product",
+    "sales_by_supplier": "mart_sales_supplier", "returns_by_store": "mart_returns_store", "returns_by_product": "mart_returns_product", "stock_by_month": "mart_stock_month",
 }
 FUNCTIONS = {"sum", "count", "avg", "min", "max", "round", "abs", "coalesce", "nullif", "substr", "lower", "upper",
              "like", "date", "strftime", "total", "ifnull", "iif", "length", "rank", "row_number", "lag"}
@@ -58,7 +62,9 @@ def principal(user, groups):
 
 def trusted(path):
     """Read-only connection for application code. Never runs generated SQL."""
-    return sqlite3.connect(f"file:{str(path).replace(chr(92), '/')}?mode=ro&immutable=1", uri=True, check_same_thread=False)
+    db = sqlite3.connect(f"file:{str(path).replace(chr(92), '/')}?mode=ro&immutable=1", uri=True, check_same_thread=False)
+    db.execute(f"PRAGMA mmap_size={4 << 30}")      # requests share the page cache instead of each reading the file
+    return db
 
 
 def restricted(path, who):
@@ -74,12 +80,15 @@ def restricted(path, who):
     whose random name changes on every connection.
     """
     db = trusted(path)
-    gates = {f"gate_{secrets.token_hex(16)}": view for view in VIEWS}
-    regions = ",".join(f"'{r}'" for r in who.regions if r in REGIONS) or "NULL"
+    present = {name for name, in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}      # older snapshots lack the summaries, and split ones the rows
+    gates = {f"gate_{secrets.token_hex(16)}": view for view, table in VIEWS.items() if table in present}
+    # "All regions" is every row, whatever a shop calls its places. A manager still sees only the regions in their role.
+    # It still names a column, because the authoriser refuses a count over a view that reads none.
+    rows = "region IS NOT NULL" if who.regions == REGIONS else f"region IN ({','.join(f"'{r}'" for r in who.regions if r in REGIONS) or 'NULL'})"
     for gate, view in gates.items():
         table = VIEWS[view]
         columns = [c[1] for c in db.execute(f"PRAGMA main.table_info({table})") if who.finance or c[1] not in FINANCE_COLUMNS]
-        db.execute(f"CREATE TEMP VIEW {gate} AS SELECT {','.join(columns)} FROM main.{table} WHERE region IN ({regions})")
+        db.execute(f"CREATE TEMP VIEW {gate} AS SELECT {','.join(columns)} FROM main.{table} WHERE {rows}")
         db.execute(f"CREATE TEMP VIEW {view} AS SELECT * FROM {gate}")
 
     def authorise(action, first, second, database, source):
@@ -109,13 +118,13 @@ def check(sql):
     return text
 
 
-def run(db, sql, params=()):
+def run(db, sql, params=(), limit=MAX_ROWS):
     """Execute with a deadline and a row cap. Returns (columns, rows, truncated)."""
     deadline = time.monotonic() + QUERY_SECONDS
     db.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
     try:
         cursor = db.execute(sql, params)
-        rows = cursor.fetchmany(MAX_ROWS + 1)
+        rows = cursor.fetchmany(limit + 1)
     except sqlite3.DatabaseError as exc:
         message = str(exc)
         if "interrupted" in message:
@@ -125,4 +134,4 @@ def run(db, sql, params=()):
         raise QueryError(message[:200]) from exc
     finally:
         db.set_progress_handler(None, 0)
-    return [c[0] for c in cursor.description], [list(r) for r in rows[:MAX_ROWS]], len(rows) > MAX_ROWS
+    return [c[0] for c in cursor.description], [list(r) for r in rows[:limit]], len(rows) > limit

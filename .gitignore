@@ -1,10 +1,10 @@
 .env
 .venv/
 __pycache__/
-*.sqlite3
 .build/
-.pytest_cache/
-.agents/
-/HANDOFF.md
-/next_steps.md
 .audit/
+.claude/
+node_modules/
+insight/var/
+insight/models/
+insight/web/dist/

@@ -1,10 +1,22 @@
 """AWS Lambda entry points."""
 from mangum import Mangum
 
-from insight import ingest, snapshot
-from insight.api import app
+from insight import config, ingest, local, snapshot
+from insight.api import active, app
 
-api = Mangum(app, lifespan="off")
+_web = Mangum(app, lifespan="off")
+if config.on_lambda() and config.local_planner():
+    local.start()          # while Lambda is still starting the function, which it does at full speed
+
+
+def api(event, context):
+    """A web request, or the five-minute timer that keeps the trained planner in memory."""
+    if event.get("warm") is not True:
+        return _web(event, context)
+    active()
+    if config.local_planner():
+        local.wait(25)
+    return {"warm": True}
 
 
 def load(event, context):

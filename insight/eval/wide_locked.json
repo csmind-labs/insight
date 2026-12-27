@@ -1,0 +1,1039 @@
+[
+ {
+  "id": "l001",
+  "kind": "dated",
+  "question": "sales last month?",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-11'"
+   ]
+  ]
+ },
+ {
+  "id": "l002",
+  "kind": "dated",
+  "question": "number of sales we made in april 2010",
+  "accept": [
+   [
+    "SELECT COUNT(DISTINCT invoice) FROM s WHERE strftime(d,'%Y-%m')='2010-04'"
+   ],
+   [
+    "SELECT SUM(quantity) FROM s WHERE strftime(d,'%Y-%m')='2010-04'"
+   ]
+  ],
+  "ask": true
+ },
+ {
+  "id": "l003",
+  "kind": "dated",
+  "question": "revenue this quarter",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2011-10-01' AND '2011-12-31'"
+   ]
+  ]
+ },
+ {
+  "id": "l004",
+  "kind": "dated",
+  "question": "takings between 10 and 20 june 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2011-06-10' AND '2011-06-20'"
+   ]
+  ]
+ },
+ {
+  "id": "l005",
+  "kind": "dated",
+  "question": "nov 2011 revenue pls",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-11'"
+   ]
+  ]
+ },
+ {
+  "id": "l006",
+  "kind": "dated",
+  "question": "units sold feb 2010",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE strftime(d,'%Y-%m')='2010-02'"
+   ]
+  ]
+ },
+ {
+  "id": "l007",
+  "kind": "dated",
+  "question": "how many rabbit night lights went in november 2011",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE strftime(d,'%Y-%m')='2011-11' AND name='RABBIT NIGHT LIGHT'"
+   ]
+  ]
+ },
+ {
+  "id": "l008",
+  "kind": "dated",
+  "question": "whats our total for october 2010",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2010-10'"
+   ]
+  ]
+ },
+ {
+  "id": "l009",
+  "kind": "dated",
+  "question": "how many things got sent back in 2010",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM r WHERE year(d)=2010"
+   ]
+  ]
+ },
+ {
+  "id": "l010",
+  "kind": "dated",
+  "question": "what did we sell to holland in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2011 AND country='Netherlands'"
+   ]
+  ]
+ },
+ {
+  "id": "l011",
+  "kind": "dated",
+  "question": "how much did the small popcorn holders bring in this year",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2011 AND name='SMALL POPCORN HOLDER'"
+   ]
+  ]
+ },
+ {
+  "id": "l012",
+  "kind": "dated",
+  "question": "how did we do this month so far",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-12'"
+   ]
+  ]
+ },
+ {
+  "id": "l013",
+  "kind": "dated",
+  "question": "switzerland units 2011",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE year(d)=2011 AND country='Switzerland'"
+   ]
+  ]
+ },
+ {
+  "id": "l014",
+  "kind": "dated",
+  "question": "second half of 2010 sales",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2010-07-01' AND '2010-12-31'"
+   ]
+  ]
+ },
+ {
+  "id": "l015",
+  "kind": "dated",
+  "question": "sales in the week starting 14 november 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2011-11-14' AND '2011-11-20'"
+   ]
+  ]
+ },
+ {
+  "id": "l016",
+  "kind": "dated",
+  "question": "how many bird ornaments did we sell in 2011",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE year(d)=2011 AND name='ASSORTED COLOUR BIRD ORNAMENT'"
+   ],
+   [
+    "SELECT SUM(quantity) FROM s WHERE year(d)=2011 AND name LIKE '%BIRD ORNAMENT%'"
+   ]
+  ],
+  "ask": true
+ },
+ {
+  "id": "l017",
+  "kind": "dated",
+  "question": "average basket in november 2010",
+  "accept": [
+   [
+    "SELECT SUM(val)/COUNT(DISTINCT invoice) FROM s WHERE strftime(d,'%Y-%m')='2010-11'"
+   ]
+  ]
+ },
+ {
+  "id": "l018",
+  "kind": "dated",
+  "question": "whats the average spend per order in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val)/COUNT(DISTINCT invoice) FROM s WHERE year(d)=2011"
+   ]
+  ]
+ },
+ {
+  "id": "l019",
+  "kind": "dated",
+  "question": "how many regancy cakestands did we sell in 2011",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE year(d)=2011 AND name='REGENCY CAKESTAND 3 TIER'"
+   ]
+  ],
+  "ask": true
+ },
+ {
+  "id": "l020",
+  "kind": "dated",
+  "question": "Q2 2010 orders",
+  "accept": [
+   [
+    "SELECT COUNT(DISTINCT invoice) FROM s WHERE d BETWEEN '2010-04-01' AND '2010-06-30'"
+   ]
+  ]
+ },
+ {
+  "id": "l021",
+  "kind": "dated",
+  "question": "refunds in june 2010?",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM r WHERE strftime(d,'%Y-%m')='2010-06'"
+   ]
+  ]
+ },
+ {
+  "id": "l022",
+  "kind": "dated",
+  "question": "how many items did we ship in july 2011",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE strftime(d,'%Y-%m')='2011-07'"
+   ]
+  ]
+ },
+ {
+  "id": "l023",
+  "kind": "undated",
+  "question": "what do irish customers spend per order",
+  "accept": [
+   [
+    "SELECT SUM(val)/COUNT(DISTINCT invoice) FROM s WHERE d IS NOT NULL AND country='EIRE'"
+   ]
+  ]
+ },
+ {
+  "id": "l024",
+  "kind": "undated",
+  "question": "how many orders have we had",
+  "accept": [
+   [
+    "SELECT COUNT(DISTINCT invoice) FROM s WHERE d IS NOT NULL"
+   ]
+  ]
+ },
+ {
+  "id": "l025",
+  "kind": "undated",
+  "question": "how much did we make on the white hanging heart t light holder",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d IS NOT NULL AND name='WHITE HANGING HEART T-LIGHT HOLDER'"
+   ]
+  ]
+ },
+ {
+  "id": "l026",
+  "kind": "undated",
+  "question": "sales in germany",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d IS NOT NULL AND country='Germany'"
+   ]
+  ]
+ },
+ {
+  "id": "l027",
+  "kind": "undated",
+  "question": "how many party buntings have we sold",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE d IS NOT NULL AND name='PARTY BUNTING'"
+   ]
+  ]
+ },
+ {
+  "id": "l028",
+  "kind": "undated",
+  "question": "total revenue",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d IS NOT NULL"
+   ]
+  ]
+ },
+ {
+  "id": "l029",
+  "kind": "undated",
+  "question": "belgium refunds",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM r WHERE d IS NOT NULL AND country='Belgium'"
+   ]
+  ]
+ },
+ {
+  "id": "l030",
+  "kind": "undated",
+  "question": "units sold to denmark and norway",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE country IN ('Denmark','Norway')"
+   ],
+   [
+    "SELECT country k,SUM(quantity) v FROM s WHERE country IN ('Denmark','Norway') GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0",
+    "SELECT country k,SUM(quantity) v FROM s WHERE country IN ('Denmark','Norway') GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 1"
+   ]
+  ]
+ },
+ {
+  "id": "l031",
+  "kind": "undated",
+  "question": "hong kong total",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d IS NOT NULL AND country='Hong Kong'"
+   ]
+  ]
+ },
+ {
+  "id": "l032",
+  "kind": "undated",
+  "question": "how many wwii gliders did we sell",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE d IS NOT NULL AND name='WORLD WAR 2 GLIDERS ASSTD DESIGNS'"
+   ]
+  ],
+  "ask": true
+ },
+ {
+  "id": "l033",
+  "kind": "ranking",
+  "question": "what did sweden buy most of",
+  "accept": [
+   [
+    "SELECT name k,SUM(quantity) v FROM s WHERE d IS NOT NULL AND country='Sweden' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ],
+   [
+    "SELECT name k,SUM(val) v FROM s WHERE d IS NOT NULL AND country='Sweden' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l034",
+  "kind": "ranking",
+  "question": "what was the lowest month for orders in 2010",
+  "accept": [
+   [
+    "SELECT strftime(d,'%Y-%m') k,COUNT(DISTINCT invoice) v FROM s WHERE year(d)=2010 GROUP BY 1 ORDER BY v ASC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l035",
+  "kind": "ranking",
+  "question": "break down 2011 refunds by country",
+  "accept": [
+   [
+    "SELECT country k,SUM(val) v FROM r WHERE year(d)=2011 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0",
+    "SELECT country k,SUM(val) v FROM r WHERE year(d)=2011 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 1"
+   ]
+  ]
+ },
+ {
+  "id": "l036",
+  "kind": "ranking",
+  "question": "what sells best in the netherlands",
+  "accept": [
+   [
+    "SELECT name k,SUM(quantity) v FROM s WHERE d IS NOT NULL AND country='Netherlands' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ],
+   [
+    "SELECT name k,SUM(val) v FROM s WHERE d IS NOT NULL AND country='Netherlands' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l037",
+  "kind": "ranking",
+  "question": "sales by country last month",
+  "accept": [
+   [
+    "SELECT country k,SUM(val) v FROM s WHERE strftime(d,'%Y-%m')='2011-11' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0",
+    "SELECT country k,SUM(val) v FROM s WHERE strftime(d,'%Y-%m')='2011-11' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 1"
+   ]
+  ]
+ },
+ {
+  "id": "l038",
+  "kind": "ranking",
+  "question": "what was our best month ever",
+  "accept": [
+   [
+    "SELECT strftime(d,'%Y-%m') k,SUM(val) v FROM s WHERE d IS NOT NULL GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l039",
+  "kind": "ranking",
+  "question": "who buys the most rabbit night lights apart from the uk",
+  "accept": [
+   [
+    "SELECT country k,SUM(quantity) v FROM s WHERE d IS NOT NULL AND name='RABBIT NIGHT LIGHT' AND country NOT IN ('United Kingdom') GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ],
+   [
+    "SELECT country k,SUM(val) v FROM s WHERE d IS NOT NULL AND name='RABBIT NIGHT LIGHT' AND country NOT IN ('United Kingdom') GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l040",
+  "kind": "ranking",
+  "question": "which item did we refund the most money on in 2011",
+  "accept": [
+   [
+    "SELECT name k,SUM(val) v FROM r WHERE year(d)=2011 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l041",
+  "kind": "ranking",
+  "question": "which country orders most often outside the uk in 2011",
+  "accept": [
+   [
+    "SELECT country k,COUNT(DISTINCT invoice) v FROM s WHERE year(d)=2011 AND country NOT IN ('United Kingdom') GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l042",
+  "kind": "ranking",
+  "question": "which country spends the most per order in 2011",
+  "accept": [
+   [
+    "SELECT country k,SUM(val)/COUNT(DISTINCT invoice) v FROM s WHERE year(d)=2011 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l043",
+  "kind": "ranking",
+  "question": "which month had the most orders in 2010",
+  "accept": [
+   [
+    "SELECT strftime(d,'%Y-%m') k,COUNT(DISTINCT invoice) v FROM s WHERE year(d)=2010 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l044",
+  "kind": "ranking",
+  "question": "worst items for returns in 2010",
+  "accept": [
+   [
+    "SELECT name k,SUM(quantity) v FROM r WHERE year(d)=2010 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ],
+   [
+    "SELECT name k,SUM(val) v FROM r WHERE year(d)=2010 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l045",
+  "kind": "ranking",
+  "question": "worst month in 2011 for sales",
+  "accept": [
+   [
+    "SELECT strftime(d,'%Y-%m') k,SUM(val) v FROM s WHERE year(d)=2011 GROUP BY 1 ORDER BY v ASC,k LIMIT 1 OFFSET 0"
+   ],
+   [
+    "SELECT strftime(d,'%Y-%m') k,SUM(val) v FROM s WHERE d BETWEEN '2011-01-01' AND '2011-11-30' GROUP BY 1 ORDER BY v ASC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l046",
+  "kind": "ranking",
+  "question": "what gets returned the most",
+  "accept": [
+   [
+    "SELECT name k,SUM(quantity) v FROM r WHERE d IS NOT NULL GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ],
+   [
+    "SELECT name k,SUM(val) v FROM r WHERE d IS NOT NULL GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l047",
+  "kind": "ranking",
+  "question": "which countrys refunds are highest",
+  "accept": [
+   [
+    "SELECT country k,SUM(val) v FROM r WHERE d IS NOT NULL GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l048",
+  "kind": "ranking",
+  "question": "highest earning products q1 2011",
+  "accept": [
+   [
+    "SELECT name k,SUM(val) v FROM s WHERE d BETWEEN '2011-01-01' AND '2011-03-31' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0",
+    "SELECT name k,SUM(val) v FROM s WHERE d BETWEEN '2011-01-01' AND '2011-03-31' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 1"
+   ]
+  ]
+ },
+ {
+  "id": "l049",
+  "kind": "ranking",
+  "question": "most popular product in germany 2011",
+  "accept": [
+   [
+    "SELECT name k,SUM(quantity) v FROM s WHERE year(d)=2011 AND country='Germany' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ],
+   [
+    "SELECT name k,SUM(val) v FROM s WHERE year(d)=2011 AND country='Germany' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l050",
+  "kind": "ranking",
+  "question": "biggest market after the uk",
+  "accept": [
+   [
+    "SELECT country k,SUM(val) v FROM s WHERE d IS NOT NULL AND country NOT IN ('United Kingdom') GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l051",
+  "kind": "group",
+  "question": "parasols sold in june 2011",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE strftime(d,'%Y-%m')='2011-06' AND name LIKE '%PARASOL%'"
+   ],
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-06' AND name LIKE '%PARASOL%'"
+   ]
+  ]
+ },
+ {
+  "id": "l052",
+  "kind": "group",
+  "question": "how many lunch boxes went to germany",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE d IS NOT NULL AND country='Germany' AND name LIKE '%LUNCH BOX%'"
+   ]
+  ]
+ },
+ {
+  "id": "l053",
+  "kind": "group",
+  "question": "how many hot water bottles did we sell last winter",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE d BETWEEN '2010-12-01' AND '2011-02-28' AND name LIKE '%HOT WATER BOTTLE%'"
+   ]
+  ]
+ },
+ {
+  "id": "l054",
+  "kind": "group",
+  "question": "sales of anything retrospot in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2011 AND name LIKE '%RETROSPOT%'"
+   ]
+  ]
+ },
+ {
+  "id": "l055",
+  "kind": "group",
+  "question": "revenue from bunting in may 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-05' AND name LIKE '%BUNTING%'"
+   ],
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-05' AND name='PARTY BUNTING'"
+   ]
+  ]
+ },
+ {
+  "id": "l056",
+  "kind": "group",
+  "question": "tea towel orders in 2010",
+  "accept": [
+   [
+    "SELECT COUNT(DISTINCT invoice) FROM s WHERE year(d)=2010 AND name LIKE '%TEA TOWEL%'"
+   ]
+  ]
+ },
+ {
+  "id": "l057",
+  "kind": "group",
+  "question": "sales of lunch bags last month",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-11' AND name LIKE '%LUNCH BAG%'"
+   ]
+  ]
+ },
+ {
+  "id": "l058",
+  "kind": "group",
+  "question": "total for all jumbo bags in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2011 AND name LIKE '%JUMBO BAG%'"
+   ],
+   [
+    "SELECT SUM(quantity) FROM s WHERE year(d)=2011 AND name LIKE '%JUMBO BAG%'"
+   ]
+  ]
+ },
+ {
+  "id": "l059",
+  "kind": "group",
+  "question": "how many jigsaws have we shifted",
+  "accept": [
+   [
+    "SELECT SUM(quantity) FROM s WHERE d IS NOT NULL AND name LIKE '%JIGSAW%'"
+   ]
+  ]
+ },
+ {
+  "id": "l060",
+  "kind": "group",
+  "question": "how are the spaceboy products doing",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d IS NOT NULL AND name LIKE '%SPACEBOY%'"
+   ],
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2011-07-01' AND '2011-09-30' AND name LIKE '%SPACEBOY%'"
+   ],
+   [
+    "SELECT SUM(quantity) FROM s WHERE d IS NOT NULL AND name LIKE '%SPACEBOY%'"
+   ]
+  ]
+ },
+ {
+  "id": "l061",
+  "kind": "compare",
+  "question": "germany or france, who spends more",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE d IS NOT NULL AND country='Germany'",
+    "SELECT SUM(val) FROM s WHERE d IS NOT NULL AND country='France'"
+   ]
+  ]
+ },
+ {
+  "id": "l062",
+  "kind": "compare",
+  "question": "compare october and november 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-10'",
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-11'"
+   ]
+  ]
+ },
+ {
+  "id": "l063",
+  "kind": "compare",
+  "question": "was november 2011 better than november 2010",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-11'",
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2010-11'"
+   ]
+  ]
+ },
+ {
+  "id": "l064",
+  "kind": "compare",
+  "question": "uk compared to everyone else in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2011 AND country='United Kingdom'",
+    "SELECT SUM(val) FROM s WHERE year(d)=2011 AND country NOT IN ('United Kingdom')"
+   ]
+  ]
+ },
+ {
+  "id": "l065",
+  "kind": "compare",
+  "question": "is france growing",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2011 AND country='France'"
+   ],
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2011-07-01' AND '2011-09-30' AND country='France'"
+   ],
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2011-10-01' AND '2011-12-31' AND country='France'"
+   ]
+  ]
+ },
+ {
+  "id": "l066",
+  "kind": "compare",
+  "question": "2010 vs 2011 sales",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2010",
+    "SELECT SUM(val) FROM s WHERE year(d)=2011"
+   ],
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2010-01-01' AND '2010-12-09'",
+    "SELECT SUM(val) FROM s WHERE year(d)=2011"
+   ]
+  ]
+ },
+ {
+  "id": "l067",
+  "kind": "compare",
+  "question": "december 2009 against december 2010",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2009-12'",
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2010-12'"
+   ]
+  ]
+ },
+ {
+  "id": "l068",
+  "kind": "compare",
+  "question": "did refunds go up in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM r WHERE year(d)=2011"
+   ]
+  ]
+ },
+ {
+  "id": "l069",
+  "kind": "compare",
+  "question": "are we doing better than last year",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2011"
+   ],
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2011-07-01' AND '2011-09-30'"
+   ],
+   [
+    "SELECT SUM(val) FROM s WHERE d BETWEEN '2011-10-01' AND '2011-12-31'"
+   ]
+  ]
+ },
+ {
+  "id": "l070",
+  "kind": "trend",
+  "question": "sales dropped in february 2010, why",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2010-02'"
+   ]
+  ]
+ },
+ {
+  "id": "l071",
+  "kind": "trend",
+  "question": "what happened to sales in january 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-01'"
+   ]
+  ]
+ },
+ {
+  "id": "l072",
+  "kind": "trend",
+  "question": "monthly orders this year",
+  "accept": [
+   [
+    "SELECT strftime(d,'%Y-%m') k,COUNT(DISTINCT invoice) v FROM s WHERE year(d)=2011 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l073",
+  "kind": "trend",
+  "question": "whats behind the jump in september 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-09'"
+   ]
+  ]
+ },
+ {
+  "id": "l074",
+  "kind": "trend",
+  "question": "how have sales in germany changed month by month in 2011",
+  "accept": [
+   [
+    "SELECT strftime(d,'%Y-%m') k,SUM(val) v FROM s WHERE year(d)=2011 AND country='Germany' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l075",
+  "kind": "trend",
+  "question": "refunds per month in 2011",
+  "accept": [
+   [
+    "SELECT strftime(d,'%Y-%m') k,SUM(val) v FROM r WHERE year(d)=2011 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l076",
+  "kind": "trend",
+  "question": "why were sales down in april 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-04'"
+   ]
+  ]
+ },
+ {
+  "id": "l077",
+  "kind": "followup",
+  "question": "what about germany",
+  "after": "sales in france in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2011 AND country='Germany'"
+   ]
+  ]
+ },
+ {
+  "id": "l078",
+  "kind": "followup",
+  "question": "which country was biggest",
+  "after": "sales in q2 2011",
+  "accept": [
+   [
+    "SELECT country k,SUM(val) v FROM s WHERE d BETWEEN '2011-04-01' AND '2011-06-30' GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l079",
+  "kind": "followup",
+  "question": "just the uk",
+  "after": "revenue in october 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-10' AND country='United Kingdom'"
+   ]
+  ]
+ },
+ {
+  "id": "l080",
+  "kind": "followup",
+  "question": "by month please",
+  "after": "total sales in 2011",
+  "accept": [
+   [
+    "SELECT strftime(d,'%Y-%m') k,SUM(val) v FROM s WHERE year(d)=2011 GROUP BY 1 ORDER BY v DESC,k LIMIT 1 OFFSET 0"
+   ]
+  ]
+ },
+ {
+  "id": "l081",
+  "kind": "followup",
+  "question": "and refunds?",
+  "after": "sales in november 2010",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM r WHERE strftime(d,'%Y-%m')='2010-11'"
+   ]
+  ]
+ },
+ {
+  "id": "l082",
+  "kind": "followup",
+  "question": "and in 2010?",
+  "after": "sales in france in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE year(d)=2010 AND country='France'"
+   ]
+  ]
+ },
+ {
+  "id": "l083",
+  "kind": "followup",
+  "question": "how many orders was that",
+  "after": "how much did we sell in march 2011",
+  "accept": [
+   [
+    "SELECT COUNT(DISTINCT invoice) FROM s WHERE strftime(d,'%Y-%m')='2011-03'"
+   ]
+  ]
+ },
+ {
+  "id": "l084",
+  "kind": "followup",
+  "question": "what about just november",
+  "after": "spain sales in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val) FROM s WHERE strftime(d,'%Y-%m')='2011-11' AND country='Spain'"
+   ]
+  ]
+ },
+ {
+  "id": "l085",
+  "kind": "followup",
+  "question": "without the uk",
+  "after": "orders in 2011",
+  "accept": [
+   [
+    "SELECT COUNT(DISTINCT invoice) FROM s WHERE year(d)=2011 AND country NOT IN ('United Kingdom')"
+   ]
+  ]
+ },
+ {
+  "id": "l086",
+  "kind": "extra",
+  "question": "what percentage of our sales are outside the uk in 2011",
+  "accept": [
+   [
+    "SELECT 100.0*SUM(CASE WHEN country<>'United Kingdom' THEN val END)/SUM(val) FROM s WHERE year(d)=2011"
+   ]
+  ]
+ },
+ {
+  "id": "l087",
+  "kind": "extra",
+  "question": "whats the average price of an item in 2011",
+  "accept": [
+   [
+    "SELECT SUM(val)/SUM(quantity) FROM s WHERE year(d)=2011"
+   ]
+  ]
+ },
+ {
+  "id": "l088",
+  "kind": "extra",
+  "question": "how many customers bought something in november 2011",
+  "accept": [
+   [
+    "SELECT COUNT(DISTINCT customer) FROM c WHERE quantity>0 AND strftime(t,'%Y-%m')='2011-11'"
+   ]
+  ]
+ },
+ {
+  "id": "l089",
+  "kind": "extra",
+  "question": "what was our biggest single order in 2011",
+  "accept": [
+   [
+    "SELECT MAX(v) FROM (SELECT SUM(val) v FROM s WHERE year(d)=2011 GROUP BY invoice)"
+   ]
+  ]
+ },
+ {
+  "id": "l090",
+  "kind": "extra",
+  "question": "how many different products did we sell in 2011",
+  "accept": [
+   [
+    "SELECT COUNT(DISTINCT name) FROM s WHERE year(d)=2011"
+   ],
+   [
+    "SELECT COUNT(DISTINCT code) FROM s WHERE year(d)=2011"
+   ]
+  ]
+ },
+ {
+  "id": "l091",
+  "kind": "cannot",
+  "question": "how much rent did we pay in october 2011"
+ },
+ {
+  "id": "l092",
+  "kind": "cannot",
+  "question": "how much will we sell next month"
+ },
+ {
+  "id": "l093",
+  "kind": "cannot",
+  "question": "how much stock of party bunting is left"
+ },
+ {
+  "id": "l094",
+  "kind": "cannot",
+  "question": "did we beat our target last month"
+ },
+ {
+  "id": "l095",
+  "kind": "cannot",
+  "question": "what did john lewis sell in 2011"
+ },
+ {
+  "id": "l096",
+  "kind": "cannot",
+  "question": "how many five star reviews did we get"
+ },
+ {
+  "id": "l097",
+  "kind": "cannot",
+  "question": "what will sales be in 2012"
+ },
+ {
+  "id": "l098",
+  "kind": "cannot",
+  "question": "how long does delivery take"
+ },
+ {
+  "id": "l099",
+  "kind": "cannot",
+  "question": "how many people visited the website in november"
+ },
+ {
+  "id": "l100",
+  "kind": "cannot",
+  "question": "how do we compare to amazon"
+ }
+]

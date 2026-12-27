@@ -1,13 +1,14 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { type Answer, type Audit, call, type Config, type DataStatus, type Evidence, type Me, type Overview, signIn, type Table, useRole } from './api'
 import { Chart, DataTable, Lines } from './charts'
-import { range, show, signed, unitOf, words } from './format'
+import { range, show, signed, unitOf, useShop, words } from './format'
 
 const ROLES = [['executive', 'Executive: all regions, with cost and margin'], ['analyst', 'Analyst: all regions, no cost or margin'],
   ['manager-west', 'West manager: West only'], ['auditor', 'Auditor: adds the audit trail']]
 const SUGGESTIONS = ['Why did West electronics revenue fall in Q3 2026?', 'How did the October 2026 Home promotion affect margin?',
   'Which products had the highest return rate since May 2026?', 'Who must approve a discount above 20%?']
-const STATUS: Record<string, string> = { answered: 'Answered', partial: 'Partly answered', denied: 'Access refused', no_evidence: 'No evidence found', unverified: 'Not verified', clarify: 'Needs more detail' }
+const STATUS: Record<string, string> = { answered: 'Answered', partial: 'Partly answered', denied: 'Access refused', no_evidence: 'No evidence found', unverified: 'Not verified', clarify: 'Needs more detail', out_of_scope: 'Outside this data' }
+const shopSuggestions = (me: Me) => [`Which ${me.shop.place} buys the most this year?`, 'Top 10 products by revenue this year', `Show monthly sales for ${me.coverage[1].slice(0, 4)}`, 'Which products were returned the most this year?']
 type Tab = 'Ask' | 'Overview' | 'Data quality' | 'Audit'
 
 function useLoad<T>(path: string, key: string) {
@@ -28,7 +29,7 @@ export function App() {
   const [error, setError] = useState('')
   const [tab, setTab] = useState<Tab>('Ask')
 
-  const load = (who: string) => call<Me>('/v1/me').then(m => { setMe(m); setIdentity(who); setTab(t => t === 'Audit' && !m.audit ? 'Ask' : t); setError('') }, (e: Error) => setError(e.message))
+  const load = (who: string) => call<Me>('/v1/me').then(m => { useShop(m.shop); setMe(m); setIdentity(who); setTab(t => t === 'Audit' && !m.audit ? 'Ask' : t); setError('') }, (e: Error) => setError(e.message))
   const pick = (role: string) => { useRole(role); return load(role) }
   useEffect(() => { call<Config>('/config').then(c => { setConfig(c); if (c.auth === 'dev') pick('executive') }, (e: Error) => setError(e.message)) }, [])
 
@@ -37,9 +38,9 @@ export function App() {
   const tabs: Tab[] = ['Ask', 'Overview', 'Data quality', ...(me.audit ? ['Audit' as Tab] : [])]
   return <>
     <header>
-      <div className="brand"><strong>CSMind Insight</strong><span>Harbour &amp; Pine retail, sample data</span></div>
+      <div className="brand"><strong>CSMind Insight</strong><span>{me.shop.name}{me.shop.sample ? ' retail, sample data' : ''}</span></div>
       <nav aria-label="Main">{tabs.map(t => <button key={t} aria-current={t === tab ? 'page' : undefined} onClick={() => setTab(t)}>{t}</button>)}</nav>
-      {config.auth === 'dev'
+      {config.auth === 'dev' && me.shop.sample
         ? <label className="role">View as <select value={identity} onChange={e => pick(e.target.value)}>{ROLES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>
         : <span className="role">{words(me.role)}, {me.scope}</span>}
     </header>
@@ -63,7 +64,7 @@ function SignIn({ config, done, error }: { config: Config; done: (who: string) =
     setBusy(false)
   }
   return <main className="centre"><form className="signin" onSubmit={submit}>
-    <h1>CSMind Insight</h1><p>Sign in to ask questions about sales and business documents.</p>
+    <h1>CSMind Insight</h1><p>Ask questions about a fictional retailer’s sales and business documents. All data is generated sample data.</p>
     <label>Email<input name="email" type="email" autoComplete="username" required /></label>
     <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
     {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
@@ -86,9 +87,10 @@ function Ask({ me }: { me: Me }) {
   useEffect(() => { if (turns.length > 1) end.current?.scrollIntoView({ block: 'start' }) }, [turns.length])
   return <section className="ask">
     {!turns.length && <div className="intro">
-      <h1>Ask about sales, stock, returns or policy</h1>
-      <p>Answers combine sales data with business documents and show the evidence for each figure. You can see {me.scope}{me.finance ? ', including margin' : ''}. Data runs from {range(me.coverage)}.</p>
-      <div className="suggestions">{SUGGESTIONS.map(s => <button key={s} onClick={() => ask(s)}>{s}</button>)}</div>
+      <h1>{me.shop.sample ? 'Ask about sales, stock, returns or policy' : `Ask about ${me.shop.name}'s sales`}</h1>
+      {me.shop.sample && <p><strong>This is a demo. Harbour &amp; Pine is a fictional retailer and its data is generated, not live.</strong> Questions about real companies are out of scope.</p>}
+      <p>{me.documents ? 'Answers combine sales data with business documents and show the evidence for each figure.' : `Every figure shows where it came from. This data covers ${me.metrics.map(m => m.label.toLowerCase()).join(', ')}.`} You can see {me.scope}{me.finance ? ', including margin' : ''}. Data runs from {range(me.coverage)}.</p>
+      <div className="suggestions">{(me.shop.sample ? SUGGESTIONS : shopSuggestions(me)).map(s => <button key={s} onClick={() => ask(s)}>{s}</button>)}</div>
     </div>}
     {turns.map((turn, n) => <article key={n} ref={n === turns.length - 1 ? end : undefined}>
       <h2>{turn.question}</h2>
@@ -96,7 +98,7 @@ function Ask({ me }: { me: Me }) {
       {turn.answer ? <Result answer={turn.answer} turn={n} /> : !turn.error && <p className="quiet" role="status">Planning, gathering evidence and checking figures…</p>}
     </article>)}
     <form className="composer" onSubmit={e => { e.preventDefault(); ask(text) }}>
-      <input aria-label="Question" placeholder={turns.length ? 'Ask a follow-up, such as "What about the East?"' : 'Ask a question'} maxLength={500} value={text} onChange={e => setText(e.target.value)} />
+      <input aria-label="Question" placeholder={turns.length ? 'Ask a follow-up, such as "Show that by month"' : 'Ask a question'} maxLength={500} value={text} onChange={e => setText(e.target.value)} />
       <button className="primary" disabled={busy || text.trim().length < 3}>Ask</button>
       {turns.length > 0 && <button type="button" disabled={busy} onClick={() => { setTurns([]); setThread(crypto.randomUUID()) }}>New conversation</button>}
     </form>
@@ -112,12 +114,13 @@ function Result({ answer, turn }: { answer: Answer; turn: number }) {
       card?.scrollIntoView({ block: 'center' }); card?.focus({ preventScroll: true })
     }}>{id}</button> : part
   })
-  const rules = answer.mode.planner === 'rules' && answer.mode.writer === 'template'
+  const tokens = answer.tokens.input + answer.tokens.output
+  const how = answer.mode.planner === 'local model' ? `planned by the model on this server${tokens ? `, ${tokens} tokens` : ''}` : answer.mode.planner === 'rules' && answer.mode.writer === 'template' ? 'rules, no language model' : `${tokens} tokens`
   return <>
     <p className={`status ${answer.status}`}>{STATUS[answer.status] ?? answer.status}</p>
     <div className="answer">{answer.answer.split('\n').map((line, n) => <p key={n}>{cite(line)}</p>)}</div>
-    {answer.evidence.length > 0 && <><h3>{answer.status === 'no_evidence' ? 'Closest passages, not used in the answer' : 'Evidence'}</h3><div className="evidence">{answer.evidence.map(item => <Card key={item.id} item={item} anchor={anchor(item.id)} />)}</div></>}
-    <details className="run"><summary>How this was answered ({(answer.ms / 1000).toFixed(1)} s, {rules ? 'rules, no language model' : `${answer.tokens.input + answer.tokens.output} tokens`})</summary>
+    {answer.evidence.length > 0 && <><h3>{answer.status === 'no_evidence' ? 'Closest passages, not used in the answer' : answer.status === 'out_of_scope' ? 'Looked up, not used in the answer' : 'Evidence'}</h3><div className="evidence">{answer.evidence.map(item => <Card key={item.id} item={item} anchor={anchor(item.id)} />)}</div></>}
+    <details className="run"><summary>How this was answered ({(answer.ms / 1000).toFixed(1)} s, {how})</summary>
       <ol>{answer.trace.map((s, n) => <li key={n}><b>{s.step}</b> {s.task ?? ''} {s.by ? `by ${s.by}` : ''} {s.fallback ? `(fell back: ${s.fallback})` : ''} {s.status && s.status !== 'ok' ? s.status : ''} <span>{s.ms} ms</span></li>)}</ol>
       <p className="quiet">Data version {answer.snapshot}. Run {answer.run_id}.</p>
     </details>
@@ -152,10 +155,10 @@ function OverviewPage({ identity, me }: { identity: string; me: Me }) {
   return <section>
     <h1>Last three months</h1><p className="quiet">{range(data.headline.period)}, {me.scope}.</p>
     <div className="tiles">{data.headline.metrics.map(m => <Tile key={m} table={data.headline} metric={m} label={data.labels[m]} lowerIsBetter={m === 'return_rate'} />)}
-      <Tile table={data.stock} metric="out_of_stock_rate" label="Out-of-stock rate" lowerIsBetter /></div>
-    <div className="panel"><h2>Revenue against target</h2><Lines rows={data.trend.rows} x="month" series={data.trend.metrics} unit="currency" labels={data.labels} />
+      {data.stock && <Tile table={data.stock} metric="out_of_stock_rate" label="Out-of-stock rate" lowerIsBetter />}</div>
+    <div className="panel"><h2>{data.trend.metrics.length > 1 ? 'Revenue against target' : 'Revenue by month'}</h2><Lines rows={data.trend.rows} x="month" series={data.trend.metrics} unit="currency" labels={data.labels} />
       <details><summary>Table</summary><DataTable table={data.trend} /></details></div>
-    <div className="panel"><h2>Revenue change by {data.breakdown.dimensions[0]}</h2><Chart table={data.breakdown} /><details><summary>Table</summary><DataTable table={data.breakdown} /></details></div>
+    <div className="panel"><h2>Revenue change by {words(data.breakdown.dimensions[0]).toLowerCase()}</h2><Chart table={data.breakdown} /><details><summary>Table</summary><DataTable table={data.breakdown} /></details></div>
   </section>
 }
 
@@ -166,7 +169,9 @@ function DataPage({ identity }: { identity: string }) {
     {data.batches.map(b => <div className="panel" key={b.batch}><h2>{b.batch}</h2>
       <div className="scroll"><table><thead><tr><th>Table</th><th className="num">Rows</th><th className="num">Applied</th><th className="num">Rejected</th><th className="num">Out of date</th></tr></thead>
         <tbody>{Object.entries(b.tables).map(([name, c]) => <tr key={name}><td>{words(name)}</td><td className="num">{c.rows.toLocaleString()}</td><td className="num">{c.applied.toLocaleString()}</td><td className="num">{c.rejected}</td><td className="num">{c.ignored}</td></tr>)}</tbody></table></div>
-      <p className="quiet">{b.documents.documents} documents loaded, {b.documents.embedded} passages embedded, {b.documents.blocked} blocked. {Object.values(b.checks).filter(Boolean).length} of {Object.keys(b.checks).length} checks passed.</p></div>)}
+      <p className="quiet">{b.documents.documents} documents loaded, {b.documents.embedded} passages embedded, {b.documents.blocked} blocked. {Object.values(b.checks).filter(Boolean).length} of {Object.keys(b.checks).length} checks passed.</p>
+      {b.cleaning && <div className="scroll"><table><thead><tr><th>What was cleaned</th><th className="num">Rows</th><th className="num">Value</th></tr></thead>
+        <tbody>{b.cleaning.map(c => <tr key={c.what}><td>{c.what}</td><td className="num">{c.rows.toLocaleString()}</td><td className="num">{show(c.value, 'currency')}</td></tr>)}</tbody></table></div>}</div>)}
     <div className="panel"><h2>Rejected rows</h2><div className="scroll"><table><thead><tr><th>Batch</th><th>File</th><th className="num">Row or page</th><th>Reason</th></tr></thead>
       <tbody>{data.rejected.map((r, n) => <tr key={n}><td>{r.batch}</td><td>{r.source}</td><td className="num">{r.row}</td><td>{r.reason}</td></tr>)}</tbody></table></div></div>
   </section>

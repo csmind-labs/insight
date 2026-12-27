@@ -4,13 +4,52 @@ A snapshot is one SQLite file holding the tables, the text index and the
 vectors, so SQL and documents can never be from different loads. Readers open
 it read-only. The writer builds a new file and swaps the pointer, and rolling
 back means pointing at an older version.
+
+A large snapshot is also published in parts (see ``split.py``). Readers then use
+``serving(version)``, and ``months()`` brings in the monthly files a question needs.
 """
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 
-from insight import config
+from insight import config, split
+
+DOWNLOADS = 6                  # monthly files one question may fetch
+MONTHS_ON_DISK = 1500 << 20    # after that the least recently used are removed
+_months = threading.Lock()
+
+
+class TooMuch(Exception):
+    """The question needs more monthly files than one request can fetch."""
+
+
+def months(serve, names):
+    """Paths of the monthly files beside ``serve``, downloading any that are missing."""
+    folder = Path(serve).parent
+    paths = [folder / f"{name}.db" for name in names]
+    if not config.bucket():
+        return [p for p in paths if p.exists()]
+    from botocore.exceptions import BotoCoreError, ClientError
+    from app.services.aws import client
+    with _months:
+        missing = [p for p in paths if not p.exists()]
+        if len(missing) > DOWNLOADS:
+            raise TooMuch(len(missing))
+        spare = sorted((p for p in folder.glob("????-??.db") if p not in paths), key=lambda p: p.stat().st_mtime)
+        for path in missing:
+            while spare and sum(p.stat().st_size for p in folder.glob("????-??.db")) > MONTHS_ON_DISK:
+                spare.pop(0).unlink(missing_ok=True)
+            temporary = path.with_suffix(".part")
+            try:
+                client("s3").download_file(config.bucket(), f"snapshots/{folder.name}/{path.name}", str(temporary))
+            except (BotoCoreError, ClientError) as exc:
+                raise OSError("A monthly file could not be fetched") from exc
+            os.replace(temporary, path)
+        for path in paths:
+            os.utime(path)
+    return paths
 
 
 class Conflict(Exception):
@@ -34,9 +73,15 @@ class LocalStore:
     def path(self, version):
         return self.snapshots / f"{version}.db"
 
-    def publish(self, candidate, version, token):
+    def serving(self, version):
+        """What readers open: the small file of a split snapshot, otherwise the whole one."""
+        return self.snapshots / version / split.SERVE if version.endswith(split.SUFFIX) else self.path(version)
+
+    def publish(self, candidate, version, token, parts=None):
         if self.current()[1] != token:
             raise Conflict("The current snapshot changed during the load")
+        if parts:
+            shutil.copytree(parts, self.snapshots / version, dirs_exist_ok=True)
         shutil.copyfile(candidate, self.path(version))
         self.point(version)
 
@@ -83,8 +128,24 @@ class S3Store:
             os.replace(temporary, target)
         return target
 
-    def publish(self, candidate, version, token):
+    def serving(self, version):
+        if not version.endswith(split.SUFFIX):
+            return self.path(version)
+        target = self.cache / version / split.SERVE
+        if not target.exists():
+            target.parent.mkdir(exist_ok=True)
+            temporary = target.with_suffix(".part")
+            self.s3.download_file(self.bucket, f"snapshots/{version}/{split.SERVE}", str(temporary))
+            for old in self.cache.iterdir():      # earlier versions and their months
+                if old != target.parent:
+                    shutil.rmtree(old, ignore_errors=True) if old.is_dir() else old.unlink(missing_ok=True)
+            os.replace(temporary, target)
+        return target
+
+    def publish(self, candidate, version, token, parts=None):
         from botocore.exceptions import ClientError
+        for part in sorted(parts.iterdir()) if parts else ():      # before the pointer, so readers never see a gap
+            self.s3.upload_file(str(part), self.bucket, f"snapshots/{version}/{part.name}")
         self.s3.upload_file(str(candidate), self.bucket, f"snapshots/{version}.db")
         condition = {"IfMatch": token} if token else {"IfNoneMatch": "*"}
         try:

@@ -74,7 +74,7 @@ class CognitoTest(unittest.TestCase):
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         keys = MagicMock()
         keys.get_signing_key_from_jwt.return_value.key = self.key.public_key()
-        for change in (patch("app.jobs.key_set", return_value=keys), patch.dict("os.environ", INSIGHT_AUTH="", COGNITO_USER_POOL_ID="pool", COGNITO_CLIENT_ID="client", AWS_REGION="ap-southeast-2")):
+        for change in (patch("insight.auth.key_set", return_value=keys), patch.dict("os.environ", INSIGHT_AUTH="", COGNITO_USER_POOL_ID="pool", COGNITO_CLIENT_ID="client", AWS_REGION="ap-southeast-2")):
             change.start()
             self.addCleanup(change.stop)
 

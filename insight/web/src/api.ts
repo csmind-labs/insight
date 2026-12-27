@@ -14,14 +14,15 @@ export type Answer = {
   evidence: Evidence[]; trace: Step[]; tokens: { input: number; output: number }; ms: number
 }
 export type Me = {
-  role: string; scope: string; finance: boolean; audit: boolean; snapshot: string; coverage: [string, string]; llm: boolean
+  role: string; scope: string; finance: boolean; audit: boolean; snapshot: string; coverage: [string, string]; llm: boolean; documents: boolean
+  shop: { name: string; currency: string; place: string; sample: boolean }
   metrics: { name: string; label: string; meaning: string }[]
 }
-export type Overview = { headline: Table; stock: Table; trend: Table; breakdown: Table; units: Record<string, string>; labels: Record<string, string> }
+export type Overview = { headline: Table; stock: Table | null; trend: Table; breakdown: Table; units: Record<string, string>; labels: Record<string, string> }
 export type Counts = { rows: number; applied: number; rejected: number; ignored: number }
 export type DataStatus = {
   snapshot: string
-  batches: { batch: string; loaded_at: string; tables: Record<string, Counts>; documents: Record<string, number>; checks: Record<string, boolean> }[]
+  batches: { batch: string; loaded_at: string; tables: Record<string, Counts>; documents: Record<string, number>; checks: Record<string, boolean>; cleaning?: { what: string; rows: number; value: number }[] }[]
   rejected: { batch: string; source: string; row: number; reason: string }[]
 }
 export type Audit = { entries: { user: string; at: string; role: string; question: string; status: string; run_id: string; documents?: string[]; sql?: unknown[]; ms?: number }[]; chains: Record<string, boolean> }

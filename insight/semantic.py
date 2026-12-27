@@ -6,6 +6,8 @@ model cannot get a formula wrong.
 """
 import calendar
 import re
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -13,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from insight import access
+from insight import access, groups, shop, snapshot, split
 
 
 @dataclass(frozen=True)
@@ -45,20 +47,44 @@ METRICS = {
     "revenue_target": Metric("Revenue target", "targets", "SUM(revenue_target)", "currency", "Planned revenue", additive=True),
 }
 ATTAINMENT = Metric("Target attainment", "targets", "", "percent", "Revenue as a share of target")
-NAMES = (*METRICS, "target_attainment")
+# Worked out from two other measures, which may come from different tables.
+DERIVED = {"target_attainment": (ATTAINMENT, ("revenue", "revenue_target"), lambda sold, target: (sold or 0) / target if target else None),
+           "sales_after_refunds": (Metric("Sales after refunds", "sales", "", "currency", "Revenue less the refunds paid in the same period", additive=True),
+                                   ("revenue", "refunds"), lambda sold, back: (sold or 0) - (back or 0))}
+NAMES = (*METRICS, *DERIVED)
 COMMON = ("month", "quarter", "region", "category")
+DAYS = ("day", "week", "weekday")
 DIMENSIONS = {
-    "sales": (*COMMON, "store", "product", "supplier", "channel", "segment"),
-    "returns": (*COMMON, "store", "product", "supplier", "channel", "segment", "return_reason"),
+    "sales": (*COMMON, "store", "product", "supplier", "channel", "segment", *DAYS),
+    "returns": (*COMMON, "store", "product", "supplier", "channel", "segment", "return_reason", *DAYS),
     "stock": (*COMMON, "store", "product", "supplier"),
     "targets": COMMON,
 }
-TIME = ("month", "quarter")
-Dimension = Literal["month", "quarter", "region", "category", "store", "product", "supplier", "channel", "segment", "return_reason"]
+TIME = ("month", "quarter", "week", "day")
+STORED_TIME = ("month", "quarter")       # the others are worked out from the date
+# A week is named by its Monday.
+WORKED_OUT = {"day": "date", "week": "date(date,'weekday 0','-6 days')",
+              "weekday": "CASE strftime('%w',date) " + " ".join(f"WHEN '{n}' THEN '{name}'" for n, name in enumerate("Sunday Monday Tuesday Wednesday Thursday Friday Saturday".split())) + " END"}
+# Smallest first. An order has one store, channel and segment, so its count adds up
+# across those. It can span categories and products, so summaries by category or
+# product may count orders only when the answer is for each one separately.
+SUMMARIES = {"sales_by_supplier": ("sales", {*STORED_TIME, "region", "supplier"}),
+             "sales_by_store": ("sales", {*STORED_TIME, "region", "store", "channel", "segment"}),
+             "sales_by_category": ("sales", {*STORED_TIME, "region", "store", "channel", "segment", "category"}),
+             "sales_by_product": ("sales", {*STORED_TIME, "region", "category", "product", "supplier"}),
+             "returns_by_store": ("returns", {*STORED_TIME, "region", "store", "channel", "segment", "category"}),
+             "returns_by_product": ("returns", {*STORED_TIME, "region", "category", "product", "supplier", "return_reason"}),
+             "stock_by_month": ("stock", {*STORED_TIME, "region", "category", "store", "product", "supplier"})}
+SEPARATE = {"sales_by_supplier": "supplier", "sales_by_category": "category", "sales_by_product": "product"}
+COUNT_ORDERS = "COUNT(DISTINCT order_id)"
+STORED = {COUNT_ORDERS: "SUM(orders)", "COUNT(*)": "SUM(shelf_weeks)"}      # what the summaries hold instead of a count
+# Every formula is built from these, and each adds up across months: an order and a shelf-week have one date.
+ADDS_UP = re.compile(r"SUM\(\w+\)|COUNT\(DISTINCT order_id\)|COUNT\(\*\)")
+Dimension = Literal["month", "quarter", "region", "category", "store", "product", "supplier", "channel", "segment", "return_reason", "day", "week", "weekday"]
 
 
 def metric(name):
-    return ATTAINMENT if name == "target_attainment" else METRICS[name]
+    return DERIVED[name][0] if name in DERIVED else METRICS[name]
 
 
 class MetricQuery(BaseModel):
@@ -86,7 +112,7 @@ class MetricQuery(BaseModel):
     def base_metrics(self):
         names = []
         for name in self.metrics:
-            names += ["revenue", "revenue_target"] if name == "target_attainment" else [name]
+            names += DERIVED[name][1] if name in DERIVED else [name]
         return list(dict.fromkeys(names))
 
     def sources(self):
@@ -102,9 +128,28 @@ def catalogue(path, who):
     if key not in _catalogues:
         if len(_catalogues) > 32:
             _catalogues.clear()
-        with closing(access.restricted(path, who)) as db:
-            _catalogues[key] = read_catalogue(db)
+        with closing(access.trusted(path)) as db:
+            stored = db.execute("SELECT 1 FROM sqlite_master WHERE name='catalogue'").fetchone()
+            if stored:
+                _catalogues[key] = stored_catalogue(db, who) | ({"split": path} if str(path).endswith(split.SERVE) else {})
+        if not stored:       # a snapshot from before the loader wrote this table
+            with closing(access.restricted(path, who)) as db:
+                _catalogues[key] = read_catalogue(db)
     return _catalogues[key]
+
+
+def stored_catalogue(db, who):
+    """The same result as read_catalogue without scanning the sales."""
+    values = {name: [] for name in Dimension.__args__ if name not in (*TIME, "weekday")}
+    dates = []
+    everything = who.regions == access.REGIONS
+    rows = "1=1" if everything else f"region IN ({','.join('?' * len(who.regions))})"
+    for name, value in db.execute(f"SELECT DISTINCT name, value FROM catalogue WHERE {rows} ORDER BY 1, 2", () if everything else who.regions):
+        (dates if name in ("first", "last") else values[name]).append(value)
+    tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not dates:
+        raise access.Denied("Your role covers none of this shop's data")
+    return {"shop": shop.read(db), "summaries": {view for view in SUMMARIES if access.VIEWS[view] in tables}, "values": values, "first": date.fromisoformat(min(dates)), "last": date.fromisoformat(max(dates))}
 
 
 def read_catalogue(db):
@@ -112,7 +157,7 @@ def read_catalogue(db):
               for name in ("region", "category", "store", "product", "supplier", "channel", "segment")}
     values["return_reason"] = [r[0] for r in db.execute("SELECT DISTINCT return_reason FROM returns ORDER BY 1")]
     first, last = db.execute("SELECT MIN(date), MAX(date) FROM sales").fetchone()
-    return {"values": values, "first": date.fromisoformat(first), "last": date.fromisoformat(last)}
+    return {"shop": shop.DEMO, "values": values, "first": date.fromisoformat(first), "last": date.fromisoformat(last)}
 
 
 def scope(path, who, question):
@@ -151,16 +196,70 @@ def comparison_window(start, end, compare):
     return start - (end - start) - timedelta(days=1), start - timedelta(days=1)
 
 
-def compile_sql(source, names, query, start, end):
+def summary(source, names, query, start, end, known):
+    """A monthly summary that gives exactly the same answer as the rows, if there is one."""
+    whole = (start.day == 1 or start <= known["first"]) and (end == month_end(end) or end >= known["last"])
+    if not whole or not known.get("summaries"):
+        return None
+    ordered = any(COUNT_ORDERS in METRICS[n].sql for n in names)
+    single = {*query.dimensions, *(name for name, values in query.filters.items() if len(values) == 1)}
+    return next((view for view, (origin, columns) in SUMMARIES.items() if origin == source and view in known["summaries"]
+                 and {*query.dimensions, *query.filters} <= columns and (not ordered or SEPARATE.get(view) in {None, *single})), None)
+
+
+def summary_views(who):
+    """What a model may query in a split snapshot, where the rows are not in the file it reads."""
+    measures = {"sales": "orders, quantity, gross_revenue, revenue, returned_units", "returns": "quantity, refund", "stock": "days_out_of_stock, shelf_weeks"}
+    return {view: f"date (first of the month), {', '.join(sorted(columns))}, {measures[source]}" for view, (source, columns) in SUMMARIES.items()} | {
+        "targets": "date, month, quarter, region, category, revenue_target"}
+
+
+def compile_sql(source, names, query, start, end, known):
+    formulas = {n: METRICS[n].sql for n in names}
+    if view := summary(source, names, query, start, end, known):
+        source, start = view, start.replace(day=1)      # summary rows are dated the first of the month
+        for count, stored in STORED.items():
+            formulas = {n: sql.replace(count, stored) for n, sql in formulas.items()}
+    return statement(source, [f"{sql} AS {n}" for n, sql in formulas.items()], query, start, end)
+
+
+def by_month(source, names, query, start, end, who, known):
+    """Rows of a split snapshot: the same query on each month's file, then the parts added up."""
+    formulas = [METRICS[n].sql for n in names]
+    parts = list(dict.fromkeys(ADDS_UP.findall(" ".join(formulas))))
+    sql, params = statement(source, parts, query, start, end)
+    count = (end.year - start.year) * 12 + end.month - start.month + 1
+    try:
+        paths = snapshot.months(known["split"], [add_months(start.replace(day=1), n).isoformat()[:7] for n in range(count)])
+    except snapshot.TooMuch as exc:
+        raise access.QueryError("That needs every sale over too many months. Ask about fewer months, or whole months with one breakdown") from exc
+
+    def read(path):
+        with closing(access.restricted(path, who)) as db:
+            return access.run(db, sql, params, access.MAX_GROUPS)
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(read, paths))
+    columns = [f"d{n}" for n in range(len(query.dimensions))]
+    keys, held = ", ".join(columns), columns + [f"p{n}" for n in range(len(parts))]
+    combined = [ADDS_UP.sub(lambda m: f"SUM(p{parts.index(m[0])})", formula) for formula in formulas]
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(f"CREATE TABLE parts({', '.join(held)})")
+        for _, rows, _ in results:
+            db.executemany(f"INSERT INTO parts VALUES({', '.join('?' * len(held))})", rows)
+        rows = db.execute(f"SELECT {', '.join([*columns, *combined])} FROM parts" + (f" GROUP BY {keys}" if keys else "")).fetchmany(access.MAX_GROUPS + 1)
+    return {"sql": sql, "params": params, "files": len(paths)}, [list(r) for r in rows], len(rows) > access.MAX_GROUPS or any(cut for *_, cut in results)
+
+
+def statement(source, measures, query, start, end):
     dimensions = query.dimensions
-    selected = [*dimensions, *(f"{METRICS[n].sql} AS {n}" for n in names)]
+    selected = [*(f"{WORKED_OUT[d]} AS {d}" if d in WORKED_OUT else d for d in dimensions), *measures]
     where, params = ["date BETWEEN ? AND ?"], [start.isoformat(), end.isoformat()]
     for name, values in query.filters.items():
         where.append(f"{name} IN ({','.join('?' * len(values))})")
         params += values
     sql = f"SELECT {', '.join(selected)} FROM {source} WHERE {' AND '.join(where)}"
     if dimensions:
-        sql += f" GROUP BY {', '.join(dimensions)}"
+        sql += f" GROUP BY {', '.join(str(n) for n in range(1, len(dimensions) + 1))}"
     return sql, params
 
 
@@ -169,21 +268,28 @@ def execute(db, query, who, known):
     hidden = [metric(n).label for n in query.metrics if metric(n).finance and not who.finance]
     if hidden:
         raise access.Denied(f"{', '.join(hidden)} is limited to the finance and executive role")
-    filters = {}
+    filters, shown, notes = {}, {}, []
     for name, values in query.filters.items():
         options = {v.lower(): v for v in known["values"].get(name, ())}
         if name == "region":
             outside = [v for v in values if v.title() in access.REGIONS and v.title() not in who.regions]
             if outside:
                 raise access.Denied(f"Your access covers {who.scope}, not {', '.join(v.title() for v in outside)}")
-        if name in TIME:
+        if name in (*TIME, "weekday"):
             raise access.QueryError(f"Use start and end instead of a {name} filter")
+        shown[name] = [options.get(v.lower(), v) for v in values]
+        for group in [v for v in values if name == "product" and groups.is_group(v)]:
+            found = groups.matching(group, known["values"]["product"])
+            if not found:
+                raise access.QueryError(f'No product has "{group.strip("*")}" in the name')
+            notes.append(f'This covers the {len(found)} products with "{group.strip("*")}" in the name.' if len(found) > 1 else f"This covers {found[0]}.")
+            values = [v for v in values if v != group] + found
         missing = [v for v in values if v.lower() not in options]
         if missing or not values:
             raise access.QueryError(f"Unknown {name}: {', '.join(missing) or 'empty list'}")
-        filters[name] = [options[v.lower()] for v in values]
+        filters[name] = list(dict.fromkeys(options[v.lower()] for v in values))
     query = query.model_copy(update={"filters": filters})
-    notes, start, end = [], max(query.start, known["first"]), min(query.end, known["last"])
+    start, end = max(query.start, known["first"]), min(query.end, known["last"])
     if start > end:
         raise access.QueryError(f"No data for that period. Data covers {known['first']} to {known['last']}")
     if end < query.end:
@@ -201,18 +307,20 @@ def execute(db, query, who, known):
         merged = {}
         for source in query.sources():
             names = [n for n in query.base_metrics() if METRICS[n].source == source]
-            sql, params = compile_sql(source, names, query, first, last)
-            statements.append({"sql": sql, "params": params})
-            _, rows, truncated = access.run(db, sql, params)
-            if truncated:
-                notes.append(f"Only the first {access.MAX_ROWS} groups were read.")
+            if known.get("split") and source != "targets" and not summary(source, names, query, first, last, known):
+                ran, rows, truncated = by_month(source, names, query, first, last, who, known)
+            else:
+                sql, params = compile_sql(source, names, query, first, last, known)
+                ran, (_, rows, truncated) = {"sql": sql, "params": params}, access.run(db, sql, params, access.MAX_GROUPS)
+            statements.append(ran)
+            if truncated:      # ranking part of the groups would give a wrong answer, not a partial one
+                raise access.QueryError(f"That breakdown has more than {access.MAX_GROUPS:,} groups. Add a filter or use one dimension")
             for row in rows:
                 size = len(query.dimensions)
                 merged.setdefault(tuple(row[:size]), {}).update(zip(names, row[size:]))
         for values in merged.values():
-            if "target_attainment" in query.metrics:
-                target = values.get("revenue_target")
-                values["target_attainment"] = (values.get("revenue") or 0) / target if target else None
+            for name in set(query.metrics) & set(DERIVED):
+                values[name] = DERIVED[name][2](*(values.get(part) for part in DERIVED[name][1]))
         return merged
 
     current = fetch(start, end)
@@ -240,16 +348,16 @@ def execute(db, query, who, known):
     for name in query.metrics:
         if metric(name).additive:
             totals[name] = [sum(r[name] or 0 for r in rows), sum(r.get(f"{name}_previous") or 0 for r in rows) if earlier else None]
-    total = len(rows)
+    total, limit = len(rows), max(query.limit, 1000) if timed else query.limit      # never cut the latest months off a trend
     ranking = None
     if query.dimensions and not timed:
         ranking = f"{'largest rise' if rising else 'largest fall'} first" if earlier else f"{'highest' if rising else 'lowest'} first"
-        ranking = f"All {total} groups were ranked by {metric(query.metrics[0]).label.lower()}, {ranking}. The top {min(total, query.limit)} are listed."
-    if total > query.limit:
-        notes.append(f"Showing {query.limit} of {total} groups.")
+        ranking = f"All {total} groups were ranked by {metric(query.metrics[0]).label.lower()}, {ranking}. The top {min(total, limit)} are listed."
+    if total > limit:
+        notes.append(f"Showing {limit} of {total} groups.")
     if all(row[name] is None for row in rows for name in query.metrics):
         raise access.QueryError("No matching records")
-    return {"metrics": query.metrics, "dimensions": query.dimensions, "filters": filters, "rows": rows[:query.limit], "totals": totals, "ranking": ranking,
+    return {"metrics": query.metrics, "dimensions": query.dimensions, "filters": shown, "rows": rows[:limit], "totals": totals, "ranking": ranking,
             "period": [start.isoformat(), end.isoformat()],
             "previous_period": [d.isoformat() for d in previous] if previous and earlier else None,
             "statements": statements, "notes": notes}

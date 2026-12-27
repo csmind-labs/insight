@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Row, Table } from './api'
 import { month, range, show, signed, unitOf, words } from './format'
 
-const TIME = ['month', 'quarter']
+const TIME = ['month', 'quarter', 'week', 'day']
 const name = (row: Row, dimensions: string[]) => dimensions.map(d => month(String(row[d]))).join(' / ')
 
 /** Picks the form from the shape of the data: a line over time, change bars for comparisons, otherwise bars. */

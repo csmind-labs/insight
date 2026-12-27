@@ -1,0 +1,6 @@
+{
+ "genai_config.json": "18f501d07029d5c4b6ada86a24d760b505636788a5b0d875251085123630b1bc",
+ "model.onnx": "0556a2f7fabc08001242eadbf2c90002349b2a91a451227b9640596e0f7fc1e2",
+ "model.onnx.data": "7004003b196677a61f4024ba3eeccda4c64fc2a1d01b0bd52aa2ee905fadd03e",
+ "tokenizer.json": "3fd169731d2cbde95e10bf356d66d5997fd885dd8dbb6fb4684da3f23b2585d8"
+}

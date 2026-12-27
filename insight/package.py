@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from insight import config, models
+from insight import config, local, models
 
 ROOT = config.HERE.parent
 LIMIT = 250 * 1024 ** 2  # Lambda's limit on the unpacked size
@@ -14,7 +14,7 @@ SKIP = {"bin", "tests", "__pycache__"}
 # zstandard ships two backends but CPython uses backend_c. CI imports the finished archive.
 UNUSED = ("hf_xet", "huggingface_hub", "zstandard/_cffi", "onnxruntime/transformers", "onnxruntime/quantization", "onnxruntime/tools",
           "sympy", "mpmath", "isympy", "coloredlogs", "humanfriendly")
-SOURCES = ["app/**/*.py", "insight/*.py", "insight/models.sha256.json", "insight/models/**/*", "insight/web/dist/**/*"]
+SOURCES = ["app/**/*.py", "insight/*.py", "insight/models.sha256.json", "insight/planner.sha256.json", "insight/models/**/*", "insight/web/dist/**/*"]
 
 
 def build():
@@ -39,6 +39,7 @@ def build():
                     if file.is_file() and "__pycache__" not in file.parts:
                         bundle.write(file, file.relative_to(ROOT))
             size = sum(i.file_size for i in bundle.infolist())
+    print(f"The trained planner is not in the package. Copy it to s3://<data-bucket>/{local.stored()}/")
     print(f"{output}: {output.stat().st_size / 1e6:.0f} MB zipped, {size / 1e6:.0f} MB unpacked")
     if size > LIMIT:
         sys.exit("Over Lambda's 250 MB unpacked limit")

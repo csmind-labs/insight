@@ -8,6 +8,7 @@ came back, and verify -> write when a number or citation is unsupported. After
 that the graph degrades to rules or the template instead of failing.
 """
 import operator
+import re
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as Late
@@ -21,7 +22,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Send
 
 from app.services import observability, reasoning
-from insight import access, config, planner, retrieval, semantic, writer
+from insight import access, config, local, planner, retrieval, semantic, writer
 
 BUDGET_SECONDS = 24        # API Gateway HTTP APIs stop waiting at 30
 TRANSIENT = (OSError, sqlite3.OperationalError)
@@ -37,11 +38,13 @@ class Context:
     history: list = field(default_factory=list)
     deadline: float = field(default_factory=lambda: time.monotonic() + BUDGET_SECONDS)
     llm: bool = field(default_factory=config.llm_configured)
+    local: bool = field(default_factory=config.local_planner)
 
 
 class State(TypedDict, total=False):
     question: str
     plan: planner.Plan
+    assumed: str
     planned_by: str
     written_by: str
     plans: int
@@ -93,18 +96,28 @@ def plan(state: State, runtime: Runtime[Context]):
         return {"plan": planner.Plan(), "planned_by": "rules", "plans": state.get("plans", 0) + 1, "evidence": refused,
                 "trace": [step("Planner", started, by="access check", tasks=0)]}
     known = semantic.catalogue(context.path, context.who)
-    usage, detail, chosen = [], {}, None
-    if context.llm:
-        data = {"question": state["question"], "catalogue": planner.describe(known, context.who),
+    question, left_out = planner.exclusions(planner.reword(state["question"], known), known)
+    usage, detail, chosen, by = [], {}, None, "model"
+    if context.local:
+        try:
+            left = context.deadline - time.monotonic() - 5
+            chosen, by = local.plan(question, known, context.history, vocabulary(context), min(15, max(1, left))), "local model"
+        except planner.PlanError as exc:
+            detail["fallback"] = str(exc)[:200]
+        except Exception as exc:       # a broken or missing model file must not stop the answer
+            observability.log("insight_local_planner", context.run_id, level="ERROR", error=type(exc).__name__)
+            detail["fallback"] = type(exc).__name__
+    elif context.llm:
+        data = {"question": question, "catalogue": planner.describe(known, context.who, " ".join([question, *(t["question"] for t in context.history[-3:])])),
                 "conversation": [{"question": t["question"], "plan": t["plan"]} for t in context.history[-3:]]}
         failures = [e["error"] for e in state.get("evidence", ()) if e["status"] == "failed"]
         if failures:
             data["previous_plan_failed"] = failures[:3]
         for _ in range(2):
             try:
-                text, used = ask_model(context, planner.INSTRUCTION, data, 900, json_object=True)
+                text, used = ask_model(context, planner.INSTRUCTION.replace(planner.COMPANY, known["shop"]["name"]), data, 900, json_object=True)
                 usage.append(used)
-                chosen = planner.usable(planner.parse(text))
+                chosen = planner.usable(planner.parse(text), known)
                 break
             except planner.PlanError as exc:
                 data["fix_this_error"] = str(exc)[:500]
@@ -114,17 +127,29 @@ def plan(state: State, runtime: Runtime[Context]):
                 break
         else:
             detail["fallback"] = "invalid plan twice"
-    by = "model" if chosen else "rules"
     if not chosen:
-        chosen = planner.rules(state["question"], known, context.who, context.history)
-    return {"plan": chosen, "planned_by": by, "plans": state.get("plans", 0) + 1, "usage": usage, "evidence": refused,
+        by = "rules"
+        names = [] if question.isupper() else planner.strangers(question, vocabulary(context))
+        chosen = planner.Plan(outside=names[0][:80]) if names else planner.rules(question, known, context.who, context.history)
+    chosen, assumed = planner.finish(chosen, question, known, context.who, left_out, context.history, guess=by != "model")
+    return {"plan": chosen, "assumed": assumed, "planned_by": by, "plans": state.get("plans", 0) + 1, "usage": usage, "evidence": refused,
             "trace": [step("Planner", started, by=by, tasks=len(chosen.metrics) + len(chosen.sql) + len(chosen.documents), **detail)]}
+
+
+def vocabulary(context):
+    who = context.who
+    return _vocabulary(str(context.path), access.Principal("", who.role, who.regions, who.finance))
+
+
+@lru_cache(maxsize=16)
+def _vocabulary(path, who):
+    return planner.vocabulary(semantic.catalogue(path, who), retrieval.words(path, who))
 
 
 def dispatch(state: State):
     """One parallel worker per task."""
     chosen, attempt = state["plan"], state["plans"]
-    sends = [Send("metrics", {"query": q, "order": n, "attempt": attempt}) for n, q in enumerate(chosen.metrics)]
+    sends = [Send("metrics", {"query": q, "order": n, "attempt": attempt, "assumed": "" if n else state.get("assumed", "")}) for n, q in enumerate(chosen.metrics)]
     sends += [Send("sql", {"query": q, "order": n, "attempt": attempt}) for n, q in enumerate(chosen.sql)]
     if chosen.documents:
         sends.append(Send("documents", {"queries": chosen.documents, "order": 0, "attempt": attempt}))
@@ -158,7 +183,9 @@ def metrics(task, runtime: Runtime[Context]):
         with closing(access.restricted(context.path, context.who)) as db:
             return semantic.execute(db, query, context.who, semantic.catalogue(context.path, context.who))
     result = attempt_tool(work)
-    label = ", ".join(semantic.metric(n).label for n in query.metrics) + (f" by {' and '.join(query.dimensions)}" if query.dimensions else "")
+    if result["status"] == "ok" and task.get("assumed"):
+        result["data"]["notes"].insert(0, task["assumed"])
+    label = ", ".join(semantic.metric(n).label for n in query.metrics) + (f" by {' and '.join(writer.called(d) for d in query.dimensions)}" if query.dimensions else "")
     return {"evidence": [{"kind": "metric", "label": label, "order": task["order"], "attempt": task["attempt"], **result}],
             "trace": [step("Metrics analyst", started, task=label, status=result["status"])]}
 
@@ -257,12 +284,15 @@ def write(state: State, runtime: Runtime[Context]):
     started, context, items = time.perf_counter(), runtime.context, state["final_evidence"]
     drafts, usage, detail = state.get("drafts", 0) + 1, [], {}
     clarification = state["plan"].clarification
+    if state["plan"].outside:
+        return {"answer": writer.outside(state["plan"].outside), "written_by": state["planned_by"], "drafts": drafts, "status": "out_of_scope",
+                "trace": [step("Writer", started)]}
     if clarification and not items:
         return {"answer": clarification, "written_by": "model", "drafts": drafts, "status": "clarify", "trace": [step("Writer", started)]}
     text, by = None, "template"
     if context.llm and drafts <= 2 and any(e["status"] == "ok" for e in items):
         try:
-            text, used = ask_model(context, writer.INSTRUCTION, writer.payload(state["question"], items, state.get("problems"), context.history), 700)
+            text, used = ask_model(context, writer.instruction(), writer.payload(state["question"], items, state.get("problems"), context.history), 700)
             usage.append(used)
             by = "model"
         except ModelUnavailable as exc:
@@ -272,10 +302,18 @@ def write(state: State, runtime: Runtime[Context]):
     return {"answer": text, "written_by": by, "drafts": drafts, "usage": usage, "trace": [step("Writer", started, by=by, **detail)]}
 
 
-def verify(state: State):
+def verify(state: State, runtime: Runtime[Context]):
     started = time.perf_counter()
+    if state.get("status") == "out_of_scope":
+        return {"problems": [], "trace": [step("Verifier", started, problems=0)]}
+    # Figures can be right and still belong to someone else, so names are checked too.
+    unknown = planner.strangers(writer.CITATION.sub("", state["answer"]), vocabulary(runtime.context)) if state["written_by"] == "model" and state.get("status") != "clarify" else []
+    asked = next((n for n in unknown if re.search(rf"\b{re.escape(n)}\b", state["question"], re.I)), None)
+    if asked:
+        return {"problems": [], "status": "out_of_scope", "answer": writer.outside(asked),
+                "trace": [step("Verifier", started, problems=1, reasons=[f"No data about {asked}"])]}
     empty = state["written_by"] == "template" and state["answer"] == writer.NO_ANSWER
-    problems = [] if empty or state.get("status") == "clarify" else writer.verify(state["answer"], state["final_evidence"])
+    problems = [] if empty or state.get("status") == "clarify" else writer.verify(state["answer"], state["final_evidence"]) + [f"{n} is not named in any evidence" for n in unknown]
     statuses = {e["status"] for e in state["final_evidence"]}
     # Only "clarify" is final. Any other status belongs to an earlier, rejected draft.
     status = "clarify" if state.get("status") == "clarify" else ("no_evidence" if empty else "answered" if statuses == {"ok"} else "partial" if "ok" in statuses else "denied" if "denied" in statuses else "no_evidence")
@@ -312,4 +350,6 @@ def build():
 
 
 def run(question, context):
+    known = semantic.catalogue(context.path, context.who)
+    writer.current.set({**known["shop"], "values": {"region": known["values"]["region"]} if not known["shop"]["sample"] else {}})
     return build().invoke({"question": question, "evidence": [], "trace": [], "usage": []}, context=context, config={"recursion_limit": 25})
