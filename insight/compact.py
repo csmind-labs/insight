@@ -27,8 +27,16 @@ def listed(values, text):
     if len(values) <= FULL and sum(map(len, values)) < 260:
         return values
     asked = words(text)
-    scored = sorted(((len(asked & words(v)), v) for v in values), key=lambda s: -s[0])
+    scored = sorted(((len(asked & words(v)), v) for v in values), key=lambda s: (-s[0], len(words(s[1]))))
     return [v for score, v in scored[:MATCHED] if score]
+
+
+def closest(text, options):
+    """The products the question fits best, when the catalogue is too long for the model to have seen it whole."""
+    asked = {w for w in words(text)}
+    scored = [(len(asked & words(o)), len(asked & words(o)) / max(1, len(words(o))), o) for o in options]
+    best = max(s[:2] for s in scored)
+    return [o for *score, o in scored if tuple(score) == best and best[0]]
 
 
 def calendar(last):
@@ -140,6 +148,16 @@ def settle(short, question, known, previous=None, vocabulary=frozenset()):
         raise PlanError(f"Unusable plan: {str(exc)[:200]}") from exc
     allowed = set.intersection(*(set(semantic.DIMENSIONS[s]) for s in sources))
     named, before = mentions(text, known), (previous or {}).get("where", {})
+    if len(known["values"].get("product", ())) > FULL and "product" not in named and "product" in where:
+        for value in where["product"]:
+            if value in before.get("product", ()):
+                continue
+            found = closest(text, known["values"]["product"])
+            if len(found) > 1:
+                return {"clarification": f"Which product do you mean: {', '.join(found[:4])}?"}
+            if not found:
+                raise PlanError("The question names no product")
+            where["product"] = [found[0] if v == value else v for v in where["product"]]
     for name, values in named.items():
         if name not in allowed:
             label = semantic.metric(short["metrics"][0]).label
@@ -147,7 +165,8 @@ def settle(short, question, known, previous=None, vocabulary=frozenset()):
         if name in where and set(where[name]) - set(values) - set(before.get(name, ())) and not all(said(v, text) for v in where[name]):
             raise PlanError(f"The plan and the question name a different {name}")
         if name not in by or name in where or len(values) == 1:
-            where[name] = list(dict.fromkeys([*(v for v in where.get(name, ()) if v in values or said(v, text)), *values]))
+            part = {v for v in where.get(name, ()) if any(v != n and v.lower() in n.lower() for n in values)}     # "party bunting" inside "vintage party bunting"
+            where[name] = list(dict.fromkeys([*(v for v in where.get(name, ()) if v in values or v not in part and v in known["values"][name] and said(v, text)), *values]))
     if previous and not re.search(r"\b(all|every|whole|overall|total|everything|everywhere|company)\b", text):
         for name, values in before.items():        # a follow-up keeps what it does not change
             family = next((f for f in FAMILIES if name in f), {name})

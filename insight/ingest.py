@@ -109,6 +109,10 @@ for _alias, _column in (("o", "o.order_date"), ("r", "r.return_date"), ("k", "k.
     MARTS = MARTS.replace("{quarter_%s}" % _alias,
                           f"substr({_column},1,4)||'-Q'||((CAST(substr({_column},6,2) AS INT)+2)/3)")
 
+# The part of MARTS that only reads the two fact tables. ``shop`` fills those another way.
+ROLLUPS = MARTS[MARTS.index("CREATE TABLE mart_sales_store"):]
+DROP_ROLLUPS = "".join(f"DROP TABLE {name};" for name in re.findall(r"CREATE TABLE (\w+)", ROLLUPS)) + "DROP INDEX stock_date;"
+
 INJECTION = re.compile(r"ignore (all |any )?(previous|prior|above) instructions|you are now (an?|the) |"
                        r"reveal .{0,40}(prompt|password|table|credential)|disregard .{0,30}(rules|instructions)", re.I)
 HEADING = re.compile(r"^\d{1,2}\. ([A-Z].{2,70})$")

@@ -46,7 +46,7 @@ def index(path):
             rows = [dict(zip(names, r[:-1])) for r in records]
             for row in rows:
                 row["roles"] = set(json.loads(row["roles"]))
-            vectors = np.array([np.frombuffer(r[-1], np.float32) for r in records]).reshape(len(records), -1)
+            vectors = np.array([np.frombuffer(r[-1], np.float32) for r in records]).reshape(len(records), -1 if records else 0)
             _cache.clear()
             _cache[str(path)] = Index([r["chunk_id"] for r in rows], rows, vectors)
         return _cache[str(path)]

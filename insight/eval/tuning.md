@@ -85,4 +85,4 @@ The training environment needs `torch` (CUDA 11.8 build), `transformers`, `peft`
 
 ## Real sales data
 
-`python -m insight.tuning.retail` loads [Online Retail II](https://doi.org/10.24432/C5CG6D) (Chen, D., 2012, UCI Machine Learning Repository, CC BY 4.0). All 1,067,371 rows load, and two independent readings agree on a total of £19,287,250.57 net of cancellations. That total still includes 34,335 exact repeats. The data is not connected to the app and was not used in training.
+`python -m insight.tuning.retail` loads [Online Retail II](https://doi.org/10.24432/C5CG6D) (Chen, D., 2012, UCI Machine Learning Repository, CC BY 4.0). All 1,067,371 rows load, and two independent readings agree on a total of £19,287,250.57 net of cancellations. That total still includes 34,335 exact repeats. The data was not used in training. It has since been cleaned and connected to the app: see [retail.md](retail.md).

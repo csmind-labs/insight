@@ -9,7 +9,9 @@ import json
 import re
 from datetime import date
 
-from insight import semantic
+from contextvars import ContextVar
+
+from insight import semantic, shop
 
 INSTRUCTION = """You are the writing agent of a retail analytics platform. Answer the question for a business reader, using only the evidence.
 - Lead with the direct answer. Use at most 6 short sentences, plain words and no headings.
@@ -22,12 +24,22 @@ INSTRUCTION = """You are the writing agent of a retail analytics platform. Answe
 Return the answer text only."""
 
 NO_ANSWER = "I could not find data or documents that answer this question."
+current = ContextVar("shop", default=shop.DEMO)       # whose answer is being written: sets the name and currency
 OUTSIDE = "I can't answer about {name}. I only have data for Harbour & Pine, a fictional retailer used as a sample, and no live market or company data."
 CITATION = re.compile(r"\[([MDS]\d+)\]")
-NUMBER = re.compile(r"(?<![\w.])(-?)(\$?)(\d[\d,]*(?:\.\d+)?)(?:\s?(%|percent\b|percentage points?\b|points?\b|million\b|thousand\b|billion\b|[mMkKbB]\b))?")
+NUMBER = re.compile(r"(?<![\w.])(-?)([$£€]?)(\d[\d,]*(?:\.\d+)?)(?:\s?(%|percent\b|percentage points?\b|points?\b|million\b|thousand\b|billion\b|[mMkKbB]\b))?")
 RISING = re.compile(r"\b(up|rose|risen|increased|grew|grown|higher|gained|climbed)\b", re.I)
 FALLING = re.compile(r"\b(down|fell|fallen|decreased|declined|dropped|lower|lost|shrank|slipped)\b", re.I)
 SCALE = {"million": 1e6, "m": 1e6, "thousand": 1e3, "k": 1e3, "billion": 1e9, "b": 1e9}
+
+
+def outside(name):
+    ours = current.get()
+    return OUTSIDE.format(name=name) if ours["sample"] else f"I can't answer about {name}. I only have sales data for {ours['name']}."
+
+
+def instruction():
+    return INSTRUCTION.replace(shop.DEMO["name"], current.get()["name"])
 
 
 def show(value, unit):
@@ -36,7 +48,8 @@ def show(value, unit):
     if unit == "percent":
         return f"{value * 100:.1f}%"
     if unit == "currency":
-        return f"${value / 1e6:.2f} million" if abs(value) >= 1e6 else f"${value:,.0f}" if abs(value) >= 1000 else f"${value:,.2f}"
+        sign = current.get()["currency"]
+        return f"{sign}{value / 1e6:.2f} million" if abs(value) >= 1e6 else f"{sign}{value:,.0f}" if abs(value) >= 1000 else f"{sign}{value:,.2f}"
     return f"{value:,.0f}"
 
 
@@ -51,6 +64,27 @@ def span(period):
         if months == 12 and start.month == 1:
             return str(start.year)
     return f"{start.day} {start:%B %Y} to {end.day} {end:%B %Y}"
+
+
+def called(name):
+    return current.get()["place"] if name == "region" else name.replace("_", " ")
+
+
+def covering(name, values):
+    """A long filter in a few words: "all countries except United Kingdom"."""
+    left_out = [v for v in current.get().get("values", {}).get(name, ()) if v not in values]
+    if len(values) > 1 and 1 <= len(left_out) <= 3:
+        return f"all {plural(name)} except {' and '.join(left_out)}"
+    return ", ".join(values) if len(values) <= 5 else f"{len(values)} {plural(name)}"
+
+
+def plural(name):
+    name = called(name)
+    return name[:-1] + "ies" if name.endswith("y") else name + "s"
+
+
+def were(name):
+    return "were" if semantic.metric(name).label in ("Units sold", "Orders", "Returned units", "Refunds") else "was"
 
 
 def change(row, name):
@@ -70,13 +104,13 @@ def change(row, name):
 def table_sentences(item):
     data, tag = item["data"], f"[{item['id']}]"
     rows, dimensions, names = data["rows"], data["dimensions"], data["metrics"]
-    scope = ", ".join(v for values in data["filters"].values() for v in values)
+    scope = ", ".join(covering(name, values) for name, values in data["filters"].items())
     when = span(data["period"]) + (f" for {scope}" if scope else "")
     lines = []
     if not dimensions:
         for name in names:
             moved = change(rows[0], name)
-            lines.append(f"{semantic.metric(name).label} was {show(rows[0][name], semantic.metric(name).unit)} in {when}"
+            lines.append(f"{semantic.metric(name).label} {were(name)} {show(rows[0][name], semantic.metric(name).unit)} in {when}"
                          + (f", {moved} in {span(data['previous_period'])}" if moved else "") + f" {tag}.")
         return lines + [f"{note} {tag}" for note in data["notes"]]
 
@@ -92,7 +126,7 @@ def table_sentences(item):
         moves = [r[f"{lead}_change"] or 0 for r in rows]
         first, moved = rows[0], moves[0]
         extreme = moved == (min(moves) if moved < 0 else max(moves))      # false for "biggest rise" when everything fell
-        lines.append(f"The {'largest' if extreme else 'smallest'} {'fall' if moved < 0 else 'rise'} in {label.lower()} by {' and '.join(dimensions)} was {named(first)}: {show(first[lead], unit)}, {change(first, lead) or 'with no earlier figure'} {tag}.")
+        lines.append(f"The {'largest' if extreme else 'smallest'} {'fall' if moved < 0 else 'rise'} in {label.lower()} by {' and '.join(current.get()['place'] if d == 'region' else d for d in dimensions)} was {named(first)}: {show(first[lead], unit)}, {change(first, lead) or 'with no earlier figure'} {tag}.")
         for row in rows[1:3]:
             if change(row, lead):
                 lines.append(f"{named(row)} was {show(row[lead], unit)}, {change(row, lead)} {tag}.")
@@ -105,7 +139,7 @@ def table_sentences(item):
         listed = "; ".join(f"{named(r)} {show(r[lead], unit)}" for r in rows[:5])
         lines.append(f"{label} in {when}: {listed} {tag}.")
         for name in names[1:]:
-            lines.append(f"{semantic.metric(name).label} for {named(rows[0])} was {show(rows[0][name], semantic.metric(name).unit)} {tag}.")
+            lines.append(f"{semantic.metric(name).label} for {named(rows[0])} {were(name)} {show(rows[0][name], semantic.metric(name).unit)} {tag}.")
     return lines + [f"{note} {tag}" for note in data["notes"]]
 
 
@@ -190,7 +224,7 @@ def supported(item):
     if item["kind"] != "metric":
         pool = set(figures({k: v for k, v in data.items() if k not in ("score", "statements", "chunk_id")}))
         return pool | {v * 100 for v in pool if item["kind"] == "sql"}
-    pool = set(figures([data["period"], data["previous_period"], data["notes"], data["filters"]])) | {len(data["rows"])}
+    pool = set(figures([data["period"], data["previous_period"], data["notes"], data["filters"]])) | {len(data["rows"])} | {len(v) for v in data["filters"].values()}
     pool |= set(figures([[row[d] for d in data["dimensions"]] for row in data["rows"]]))
     for name in data["metrics"]:
         factor = 100 if semantic.metric(name).unit == "percent" else 1
@@ -216,7 +250,7 @@ def sentences(text):
     found = []
     for paragraph in re.split(r"\n+", text):
         paragraph = re.sub(r"([.!?]\"?)\s*((?:\[[MDS]\d+\]\s*)+)", r" \2\1 ", paragraph)
-        found += [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\"$])", paragraph) if s.strip()] + [None]
+        found += [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z\"$£€])", paragraph) if s.strip()] + [None]
     return found
 
 

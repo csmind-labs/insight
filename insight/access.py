@@ -82,11 +82,13 @@ def restricted(path, who):
     db = trusted(path)
     present = {name for name, in db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}      # older snapshots lack the summaries, and split ones the rows
     gates = {f"gate_{secrets.token_hex(16)}": view for view, table in VIEWS.items() if table in present}
-    regions = ",".join(f"'{r}'" for r in who.regions if r in REGIONS) or "NULL"
+    # "All regions" is every row, whatever a shop calls its places. A manager still sees only the regions in their role.
+    # It still names a column, because the authoriser refuses a count over a view that reads none.
+    rows = "region IS NOT NULL" if who.regions == REGIONS else f"region IN ({','.join(f"'{r}'" for r in who.regions if r in REGIONS) or 'NULL'})"
     for gate, view in gates.items():
         table = VIEWS[view]
         columns = [c[1] for c in db.execute(f"PRAGMA main.table_info({table})") if who.finance or c[1] not in FINANCE_COLUMNS]
-        db.execute(f"CREATE TEMP VIEW {gate} AS SELECT {','.join(columns)} FROM main.{table} WHERE region IN ({regions})")
+        db.execute(f"CREATE TEMP VIEW {gate} AS SELECT {','.join(columns)} FROM main.{table} WHERE {rows}")
         db.execute(f"CREATE TEMP VIEW {view} AS SELECT * FROM {gate}")
 
     def authorise(action, first, second, database, source):

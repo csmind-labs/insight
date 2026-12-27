@@ -11,7 +11,7 @@ from datetime import date, timedelta
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from insight import access, semantic
+from insight import access, semantic, shop
 from insight.semantic import MetricQuery, add_months, month_end
 
 
@@ -62,6 +62,58 @@ Rules:
 FULL_LIST = 60
 
 
+def reword(question, known):
+    """The question in the words this shop's data uses, such as "UK" for "United Kingdom"."""
+    for pattern, word in shop.of(known)["words"].items():
+        question = re.sub(rf"(?<!\w)(?:{pattern})(?!\w)", word, question, flags=re.I)
+    return question
+
+
+EXCEPT = r"\b(?:outside(?: of)?|except(?: for)?|excluding|other than|apart from|not (?:including|counting)|without)\b"
+
+
+def exclusions(question, known):
+    """(the question without its "outside the UK and France" part, {dimension: names left out})."""
+    if not re.search(EXCEPT, question, re.I):
+        return question, {}
+    owner = {v.lower(): (name, v) for name, values in known["values"].items() for v in values if v}
+    name = "(?:" + "|".join(re.escape(v) for v in sorted(owner, key=len, reverse=True)) + ")"
+    listing = rf"(?:(?:the|our|all|any|sales|orders|in|to|from|for) )*{name}(?:(?:\s*,\s*(?:and |or )?|\s+(?:and|or|&)\s+)(?:the )?{name})*"
+    match = re.search(rf"{EXCEPT}\s+({listing})(?!\w)", question, re.I)
+    if not match:
+        return question, {}
+    left_out = {}
+    for found in re.findall(rf"(?<!\w){name}(?!\w)", match[1], re.I):
+        dimension, value = owner[found.lower()]
+        left_out.setdefault(dimension, []).append(value)
+    return " ".join((question[:match.start()] + " " + question[match.end():]).split()), left_out
+
+
+def without(plan, left_out, known):
+    """The plan with those names filtered out, by keeping every other one."""
+    if "product" in left_out:
+        return Plan(clarification="I can't leave out single products yet. I can show one product, or rank them all.")
+    for name, values in left_out.items():
+        kept = [v for v in known["values"][name] if v not in values]
+        if not kept:
+            return Plan(clarification=f"All of {shop.of(known)['name']}'s data is for {' and '.join(values)}, so there is nothing left to show.")
+        for query in plan.metrics:
+            if all(name in semantic.DIMENSIONS[s] for s in query.sources()):
+                query.filters[name] = [v for v in query.filters.get(name, kept) if v in kept] or kept
+    return plan
+
+
+def limits(plan, known):
+    """The plan, or a plain "your data does not include that" when the shop never recorded it."""
+    lacks = shop.of(known)["lacks"]
+    for query in plan.metrics:
+        for name in (*query.metrics, *query.dimensions, *query.filters):
+            if name in lacks:
+                able = [semantic.metric(n).label.lower() for n in semantic.NAMES if n not in lacks]
+                return Plan(clarification=f"{shop.of(known)['name']}'s data does not include {lacks[name]}, so I can't answer that. I can answer about {', '.join(able[:-1])} and {able[-1]}.")
+    return plan
+
+
 def shortlist(values, text):
     """Filter values for the prompt: all of them, or in a large catalogue those the text mentions.
 
@@ -101,7 +153,7 @@ def parse(text):
 
 def usable(plan, known):
     if plan.outside:
-        ours = {COMPANY.lower()} | {v.lower() for values in known["values"].values() for v in values}
+        ours = {shop.of(known)["name"].lower()} | {v.lower() for values in known["values"].values() for v in values}
         if plan.outside.lower() in ours:
             raise PlanError(f"{plan.outside} is in the catalogue, so it is not outside")
         return Plan(outside=plan.outside)
@@ -129,7 +181,7 @@ METRIC_WORDS = [
     ("average_order_value", r"average order|\baov\b|basket (size|value)|order value"),
     ("discount_rate", r"discount(ing)?( rate| level)?\b"),
     ("orders", r"(how many|number of|count of) (completed )?orders|order (count|volume)|\borders\b"),
-    ("units", r"units|how many .{0,30}(sold|sell)|volumes?\b|best[- ]selling|sold most"),
+    ("units", r"units|how many .{0,80}(sold|sell)|volumes?\b|best[- ]selling|sold most"),
     ("revenue", r"revenue|sales\b|turnover|takings|\bsell(ing)?\b|\bsold\b|perform(ed|ance|ing)?|trading"),
 ]
 DIMENSION_WORDS = {"region": "regions?", "category": "categor(?:y|ies)", "store": "stores?", "product": "products?|items?", "supplier": "suppliers?|brands?",
@@ -180,6 +232,95 @@ def period(text, known):
     return add_months(this_quarter, -3), this_quarter - timedelta(days=1), False
 
 
+GROUPING = r"\b(?:by|per|each|every) (?:day|week|month|quarter|year)\b|\b(?:daily|weekly|monthly|quarterly|yearly)\b"
+DATED = (r"20\d\d|\b\d{1,2}[/.-]\d{1,2}\b|\bq[1-4]\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|"
+         r"\b(?:years?|quarters?|months?|weeks?|weekends?|days?|today|yesterday|recent(?:ly)?|latest|lately|now|currently?|last|past|since|ago|summer|autumn|winter|spring|christmas|easter)\b")
+
+
+def dates(plan, question, known, history=()):
+    """What was assumed when the question gave no dates, after widening the plan to all the data where that makes sense."""
+    text = question.lower()
+    if not plan.metrics or period(text, known)[2]:
+        return ""
+    before = next((t["plan"]["metrics"][0] for t in reversed(history) if t.get("plan", {}).get("metrics")), None)
+    if before and all((str(q.start), str(q.end)) == (str(before["start"]), str(before["end"])) for q in plan.metrics):
+        return "" if re.search(FOLLOW_UP, text) else "You gave no dates, so this keeps the ones from your last question."
+    for value in sorted((v.lower() for q in plan.metrics for values in q.filters.values() for v in values), key=len, reverse=True):
+        text = text.replace(value, " ")          # a product called "Christmas lights" is not a date
+    whole = all(q.compare == "none" and set(q.sources()) <= {"sales", "returns"} for q in plan.metrics)
+    if whole and not re.search(DATED, re.sub(GROUPING, " ", text)):
+        for query in plan.metrics:
+            query.start, query.end = known["first"], known["last"]
+        return "You gave no dates, so this covers all the data."
+    usual = period("", known)[:2]
+    return "You gave no dates, so this uses the latest full quarter." if all((q.start, q.end) == usual for q in plan.metrics) else ""
+
+
+# Words that also turn up in product names but ask nothing about a product.
+ASKING = set("""a all and any are as at back best better big biggest bottom box bring brought buy by can card compare count customer date day did do down each every first for from get give good goods
+got had has have high highest home house how in is it item items know large largest last least less let light like line list little long look love low lowest made make many me money month more most much
+my new no not number of off on one only or order our out over part party pay people per piece place please price product quarter rank returned sale sales same save sell selling shop show since size small smallest
+so sold some split start stock store tell than that the their them then there these they thing things this those time times to today top total trade travel trend under unit up us use value via want was we week well were what when
+where which who why will with work world worst worth year you your gift gifts online office paper buyer set sets pack packs colour colours seller sellers half end between across during vs versus against amount average change rise fall drop
+bought buys spend spent cost profit margin target returns return refund refunded refunds revenue turnover takings country countries region category supplier channel two three four five six seven eight nine ten
+its making hand sign print basket point phone shelves empty shoppers details report about please tell find see many much few""".split())
+LONG_CATALOGUE = 100         # a shorter one is shown to the planner whole
+
+
+def plain_word(word):
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+def overlooked(plan, question, known):
+    """The plan, or a question back when it ignores a product word such as "mugs" and would count everything instead."""
+    products = known["values"].get("product", ())
+    if len(products) <= LONG_CATALOGUE or not plan.metrics or any("product" in q.filters for q in plan.metrics):
+        return plan
+    text = question.lower()
+    for name, values in known["values"].items():
+        if name != "product":
+            for value in values:
+                text = text.replace(value.lower(), " ") if value else text
+    ignored = ASKING | {plain_word(w) for w in ASKING}
+    asked = [w for w in re.findall(r"[a-z]{3,}", re.sub(DATED, " ", text)) if w not in ignored and plain_word(w) not in ignored]
+    if not asked:
+        return plan
+    split = [(p, {plain_word(w) for w in re.findall(r"[a-z]{3,}", p.lower())}) for p in products]
+    for word in asked:
+        found = [p for p, words in split if plain_word(word) in words]
+        if len(found) > 1 or found and re.search(rf"\b(?:how many|of|for|on|sell|sold|buy|bought) (?:the |our |any )?(?:\w+ )?{word}\b", text):
+            also = {plain_word(w) for w in asked}
+            found.sort(key=lambda p: (-len(also & dict(split)[p]), len(p)))
+            return Plan(clarification=f'{len(found)} product{"s have" if len(found) > 1 else " has"} "{word}" in the name, and I can\'t add up a group of products yet. Which one do you mean, such as {" or ".join(found[:3])}?'[:300])
+    return plan
+
+
+MONEY = {"revenue", "gross_profit", "refunds", "average_order_value", "revenue_target"}
+
+
+def counted(plan, question):
+    """"How many" is never answered with an amount of money: it becomes a count, or the app says what it can count."""
+    asked = re.search(r"\bhow many\b(.*)", question.lower())
+    nothing = not (plan.metrics or plan.documents or plan.sql or plan.clarification or plan.outside)
+    if asked and nothing and re.match(r" (?:\w+ )?(?:customers|people|shoppers|buyers)\b", asked[1]):
+        return Plan(clarification="I can't count customers yet. I can count units sold, orders and returned units.")
+    if not asked or not plan.metrics or not all(set(q.metrics) <= MONEY for q in plan.metrics) or re.match(r" (?:\w+ )?(?:pounds?|dollars?|euros?|quid|bucks)\b", asked[1]):
+        return plan
+    if re.match(r" (?:\w+ )?(?:orders|transactions|invoices|times)\b", asked[1]):
+        count = "orders"
+    elif re.match(r" (?:(?:different|unique|distinct|new|repeat|regular|loyal) \w+|(?:\w+ )?(?:customers|people|shoppers|buyers|countries|regions|stores|shops|categories|suppliers|days|weeks|months|years))\b", asked[1]):
+        return Plan(clarification="I can't count that yet. I can count units sold, orders and returned units.")
+    elif re.search(r"\b(?:return|refund|brought back|sent back|send back|bring back)", asked[1]):
+        count = "returned_units"
+    elif re.search(r"\b(?:sold|sell|sales|buy|bought|purchased?|ordered|shift(?:ed)?|go|went)\b", asked[1]):
+        count = "units"
+    else:
+        return Plan(clarification="I'm not sure what to count. I can count units sold, orders and returned units.")
+    for query in plan.metrics:
+        query.metrics = [count]
+    return plan
+
+
 def mentions(text, known):
     """Filter values named in the text."""
     filters = {}
@@ -196,6 +337,8 @@ def mentions(text, known):
                 stem += r"(?:ern)?"
             if re.search(rf"\b{stem}\b", text) and not (name == "category" and value == "Home" and "home event" in text and "margin" not in text):
                 filters.setdefault(name, []).append(value)
+    if len(filters.get("product", ())) > 1:      # "Vintage Party Bunting" is not also "Party Bunting"
+        filters["product"] = [v for v in filters["product"] if not any(v != o and v.lower() in o.lower() for o in filters["product"])]
     if "product" in filters:      # "Voltaic Earbuds" is a product, not the whole supplier
         rest = text
         for value in filters["product"]:
@@ -206,7 +349,7 @@ def mentions(text, known):
             if kept:
                 filters[name] = kept
     # A region outside the caller's scope still counts, so that access is refused rather than ignored.
-    for region in access.REGIONS:
+    for region in access.REGIONS if shop.of(known)["place"] == "region" else ():
         if re.search(rf"\b{region.lower()}(ern)?\b", text) and region not in filters.get("region", ()):
             filters.setdefault("region", []).append(region)
     return filters
@@ -228,7 +371,7 @@ ACRONYMS = {"aov", "yoy", "ytd", "kpi", "gst", "aud", "faq", "i"}
 
 def vocabulary(known, words):
     """Words that belong to this business: document text, catalogue values and metric names."""
-    named = [v for values in known["values"].values() for v in values] + [semantic.metric(n).label for n in semantic.NAMES] + [COMPANY]
+    named = [v for values in known["values"].values() for v in values] + [semantic.metric(n).label for n in semantic.NAMES] + [shop.of(known)["name"]]
     return words | set(re.findall(r"[a-z0-9]+", " ".join(named).lower())) | set(MONTHS) | ACRONYMS
 
 

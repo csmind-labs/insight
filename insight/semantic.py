@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from insight import access, snapshot, split
+from insight import access, shop, snapshot, split
 
 
 @dataclass(frozen=True)
@@ -133,10 +133,14 @@ def stored_catalogue(db, who):
     """The same result as read_catalogue without scanning the sales."""
     values = {name: [] for name in Dimension.__args__ if name not in TIME}
     dates = []
-    for name, value in db.execute(f"SELECT DISTINCT name, value FROM catalogue WHERE region IN ({','.join('?' * len(who.regions))}) ORDER BY 1, 2", who.regions):
+    everything = who.regions == access.REGIONS
+    rows = "1=1" if everything else f"region IN ({','.join('?' * len(who.regions))})"
+    for name, value in db.execute(f"SELECT DISTINCT name, value FROM catalogue WHERE {rows} ORDER BY 1, 2", () if everything else who.regions):
         (dates if name in ("first", "last") else values[name]).append(value)
     tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    return {"summaries": {view for view in SUMMARIES if access.VIEWS[view] in tables}, "values": values, "first": date.fromisoformat(min(dates)), "last": date.fromisoformat(max(dates))}
+    if not dates:
+        raise access.Denied("Your role covers none of this shop's data")
+    return {"shop": shop.read(db), "summaries": {view for view in SUMMARIES if access.VIEWS[view] in tables}, "values": values, "first": date.fromisoformat(min(dates)), "last": date.fromisoformat(max(dates))}
 
 
 def read_catalogue(db):
@@ -144,7 +148,7 @@ def read_catalogue(db):
               for name in ("region", "category", "store", "product", "supplier", "channel", "segment")}
     values["return_reason"] = [r[0] for r in db.execute("SELECT DISTINCT return_reason FROM returns ORDER BY 1")]
     first, last = db.execute("SELECT MIN(date), MAX(date) FROM sales").fetchone()
-    return {"values": values, "first": date.fromisoformat(first), "last": date.fromisoformat(last)}
+    return {"shop": shop.DEMO, "values": values, "first": date.fromisoformat(first), "last": date.fromisoformat(last)}
 
 
 def scope(path, who, question):

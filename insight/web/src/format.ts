@@ -1,10 +1,13 @@
+let currency = '$', place = 'region'
+export const useShop = (shop: { currency: string; place: string }) => { currency = shop.currency; place = shop.place }
+
 export function show(value: number | null | undefined, unit: string, compact = false) {
   if (value == null) return 'n/a'
   if (unit === 'percent') return `${(value * 100).toFixed(1)}%`
   const options: Intl.NumberFormatOptions = compact && Math.abs(value) >= 1000
     ? { notation: 'compact', maximumFractionDigits: 1 } : { maximumFractionDigits: Math.abs(value) < 1000 && unit === 'currency' ? 2 : 0 }
   const text = Math.abs(value).toLocaleString('en-AU', options)
-  return `${value < 0 ? '\u2212' : ''}${unit === 'currency' ? '$' : ''}${text}`
+  return `${value < 0 ? '\u2212' : ''}${unit === 'currency' ? currency : ''}${text}`
 }
 
 export function signed(value: number, unit: string, compact = false) {
@@ -22,4 +25,4 @@ export const UNITS: Record<string, string> = {
   discount_rate: 'percent', return_rate: 'percent', gross_margin: 'percent', out_of_stock_rate: 'percent', target_attainment: 'percent',
 }
 export const unitOf = (name: string) => UNITS[name] ?? 'count'
-export const words = (name: string) => name.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
+export const words = (name: string) => (name === 'region' ? place : name).replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())

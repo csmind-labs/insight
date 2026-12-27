@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.jobs import visible
 from app.services import observability
-from insight import access, auth, config, semantic, service, snapshot, state
+from insight import access, auth, config, semantic, service, shop, snapshot, state, writer
 
 app = FastAPI(title="CSMind Insight", description="Questions over retail sales data and business documents, with evidence.")
 WEB = config.HERE / "web" / "dist"
@@ -86,10 +86,12 @@ def ask(body: Question, who: access.Principal = Depends(auth.current)):
 def me(who: access.Principal = Depends(auth.current)):
     path, version = active()
     known = semantic.catalogue(path, who)
-    return {"role": who.role, "scope": who.scope, "finance": who.finance, "audit": who.audit, "snapshot": version,
-            "coverage": [known["first"], known["last"]], "llm": config.llm_configured(),
+    with closing(access.trusted(path)) as db:
+        documents = db.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+    return {"role": who.role, "scope": who.scope if shop.of(known)["place"] == "region" else f"all {writer.plural(shop.of(known)['place'])}", "finance": who.finance and "gross_margin" not in shop.of(known)["lacks"], "audit": who.audit, "snapshot": version,
+            "shop": {k: shop.of(known)[k] for k in ("name", "currency", "place", "sample")}, "documents": bool(documents), "coverage": [known["first"], known["last"]], "llm": config.llm_configured(),
             "metrics": [{"name": n, "label": semantic.metric(n).label, "meaning": semantic.metric(n).meaning}
-                        for n in semantic.NAMES if who.finance or not semantic.metric(n).finance]}
+                        for n in semantic.NAMES if n not in shop.of(known)["lacks"] and (who.finance or not semantic.metric(n).finance)]}
 
 
 @app.get("/v1/overview")
@@ -99,14 +101,15 @@ def overview(who: access.Principal = Depends(auth.current)):
     known = semantic.catalogue(path, who)
     last = known["last"]
     start = semantic.add_months(last.replace(day=1), -2)
-    names = ["revenue", "gross_margin" if who.finance else "average_order_value", "return_rate"]
+    lacks = shop.of(known)["lacks"]
+    names = ["revenue", "gross_margin" if who.finance else "average_order_value", "return_rate"] if not lacks else [n for n in ("revenue", "orders", "average_order_value") if n not in lacks]
     common = dict(start=start, end=last)
     with closing(access.restricted(path, who)) as db:
         def query(**fields):
             return semantic.execute(db, semantic.MetricQuery(**{**common, **fields}), who, known)
         return {"snapshot": version, "headline": query(metrics=names, compare="previous_year"),
-                "stock": query(metrics=["out_of_stock_rate"], compare="previous_year"),
-                "trend": query(metrics=["revenue", "revenue_target"], dimensions=["month"], limit=24,
+                "stock": None if "out_of_stock_rate" in lacks else query(metrics=["out_of_stock_rate"], compare="previous_year"),
+                "trend": query(metrics=[n for n in ("revenue", "revenue_target") if n not in lacks], dimensions=["month"], limit=24,
                                start=max(known["first"], semantic.add_months(last.replace(day=1), -12)), end=last),
                 "breakdown": query(metrics=["revenue"], dimensions=["region" if len(who.regions) > 1 else "store"], compare="previous_year"),
                 "units": {n: semantic.metric(n).unit for n in semantic.NAMES}, "labels": {n: semantic.metric(n).label for n in semantic.NAMES}}

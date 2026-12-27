@@ -2,26 +2,28 @@
 
 Data: Chen, D. (2012), Online Retail II, UCI Machine Learning Repository,
 https://doi.org/10.24432/C5CG6D, licensed CC BY 4.0. Unzip nothing: point it at
-the zip. Run: python -m insight.tuning.retail
+the zip. Run: python -m insight.tuning.retail, then the same with --shop to clean
+it and publish it as a shop in var/shops/retail.
 """
+import argparse
 import io
 import re
+import statistics
 import sqlite3
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal
 from xml.etree.ElementTree import iterparse
 from zipfile import ZipFile
 
-import openpyxl
-
-from insight import config
+from insight import config, shop, snapshot
 
 FOLDER = config.HERE / "var" / "train" / "retail"
 ROWS = 1_067_371        # published by the source
 
 
 def rows(book):
+    import openpyxl
     for sheet in openpyxl.load_workbook(io.BytesIO(book), read_only=True).worksheets:
         body = sheet.iter_rows(values_only=True)
         assert next(body)[:6] == ("Invoice", "StockCode", "Description", "Quantity", "InvoiceDate", "Price")
@@ -68,5 +70,80 @@ def main():
     print("matches" if (count, total) == (other, check) and count == ROWS else "DOES NOT MATCH", f"({time.time() - started:.0f} s)")
 
 
+# --- cleaning, with each choice counted ----------------------------------
+
+PRODUCT = re.compile(r"\d{5}|DCGS|PADS$|SP1002$")      # everything else is postage, fees, vouchers, tests and corrections
+COUNTRIES = {"EIRE": "Ireland", "RSA": "South Africa", "USA": "United States", "Unspecified": "Unknown country"}
+# How people say it, and how the data says it.
+WORDS = {"countries": "regions", "country": "region", "uk|u\\.k\\.|britain|great britain|england|british": "United Kingdom", "eire|irish": "Ireland", "usa|(?-i:US|U\\.S\\.)|america|american": "United States", "uae": "United Arab Emirates",
+         "german": "Germany", "french": "France", "dutch|holland": "Netherlands", "spanish": "Spain", "belgian": "Belgium", "swiss": "Switzerland", "australian": "Australia", "italian": "Italy", "swedish": "Sweden", "norwegian": "Norway",
+         "danish": "Denmark", "finnish": "Finland", "portuguese": "Portugal", "japanese": "Japan", "austrian": "Austria", "polish": "Poland", "greek": "Greece", "canadian": "Canada"}
+INFO = {"name": "Online Retail II", "currency": "£", "place": "country", "words": WORDS, "lacks": shop.NEEDS}
+
+
+def clean(lines):
+    """(lines for ``shop.build``, what was done). ``lines`` is every row in file order."""
+    done, value = [], lambda some: round(sum(r[3] * float(r[5]) for r in some))
+
+    def note(what, some):
+        done.append({"what": what, "rows": len(some), "value": value(some)})
+    turn = next((n for n in range(1, len(lines)) if lines[n][4][:10] < lines[n - 1][4][:10]), len(lines))      # the second sheet starts again earlier
+    last = lines[turn - 1][4]
+    seen, kept, twice = Counter(r for r in lines[:turn] if turn < len(lines) and r[4] >= lines[turn][4][:10]), lines[:turn], []
+    for row in lines[turn:]:
+        if row[4] <= last and seen[row]:
+            seen[row] -= 1
+            twice.append(row)
+        else:
+            kept.append(row)
+    note("Removed: the same rows in both yearly sheets", twice)
+    note("Left out: postage, fees, gift vouchers, tests and accounting corrections", [r for r in kept if not PRODUCT.match(r[1].upper())])
+    kept = [r for r in kept if PRODUCT.match(r[1].upper())]
+    note("Left out: stock corrections with no price", [r for r in kept if float(r[5]) <= 0])
+    kept = [r for r in kept if float(r[5]) > 0]
+    prices = defaultdict(list)
+    for r in kept:
+        prices[r[1].upper()].append(float(r[5]))
+    usual = {code: statistics.median(some) for code, some in prices.items()}
+    note("Held back: price more than 20 times the usual one", [r for r in kept if float(r[5]) > 20 * usual[r[1].upper()]])
+    kept = [r for r in kept if float(r[5]) <= 20 * usual[r[1].upper()]]
+    open_sales, gone = defaultdict(list), set()
+    for n, r in enumerate(kept):
+        if r[3] > 0 and r[6]:
+            open_sales[r[6], r[1], r[3], r[5], r[4][:10]].append(n)
+    for n, r in sorted(((n, r) for n, r in enumerate(kept) if r[3] < 0 and r[6]), key=lambda x: x[1][4]):
+        match = next((m for m in open_sales[r[6], r[1], -r[3], r[5], r[4][:10]] if m not in gone and kept[m][4] <= r[4]), None)
+        if match is not None:
+            gone |= {n, match}
+    note("Cancelled the same day, so counted as never sold", [kept[n] for n in gone if kept[n][3] > 0])
+    kept = [r for n, r in enumerate(kept) if n not in gone]
+    note("Kept, but no customer recorded", [r for r in kept if not r[6]])
+    names = defaultdict(Counter)
+    for r in kept:
+        if r[2]:
+            names[r[1].upper()][" ".join(r[2].upper().split())] += 1
+    chosen = {code: some.most_common(1)[0][0] for code, some in names.items()}
+    shared = Counter(chosen.values())
+    label = {code: f"{name} ({code})" if shared[name] > 1 else name for code, name in chosen.items()}
+    result = [("sale" if r[3] > 0 else "return", r[0], r[4][:10], label.get(r[1].upper(), r[1].upper()), abs(r[3]), float(r[5]), COUNTRIES.get(r[7], r[7])) for r in kept]
+    return result, done
+
+
+def publish():
+    started = time.time()
+    with sqlite3.connect(f"file:{(FOLDER / 'retail.db').as_posix()}?mode=ro", uri=True) as db:
+        lines = db.execute("SELECT * FROM lines ORDER BY rowid").fetchall()
+    cleaned, done = clean(lines)
+    version, _ = shop.build(snapshot.LocalStore(config.HERE / "var" / "shops" / "retail"), cleaned, INFO, done, len(lines))
+    for item in done:
+        print(f"{item['rows']:>9,} rows  £{item['value']:>12,}  {item['what']}")
+    for kind in ("sale", "return"):
+        some = [r for r in cleaned if r[0] == kind]
+        print(f"{len(some):>9,} rows  £{sum(r[4] * r[5] for r in some):>12,.0f}  loaded as {kind}s")
+    print(version, f"{time.time() - started:.0f} s")
+
+
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--shop", action="store_true")
+    publish() if parser.parse_args().shop else main()
