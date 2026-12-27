@@ -5,7 +5,7 @@ One step at a time. A step is ticked only when its check has been run and passed
 ## Done before this plan
 
 - [x] Question answering with checked figures, on a made-up shop
-- [x] Live demo on AWS (older version, made-up shop)
+- [x] Live demo on AWS (made-up shop, planning with the trained model since 27 December 2026)
 - [x] Loader for messy data, tested to 10 million rows on a laptop
 - [x] Small trained planner with a safety check: 43 of 50 on new questions, made-up shop
 

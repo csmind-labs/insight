@@ -1,6 +1,6 @@
 # Fine-tuning a small planner
 
-Qwen2.5 0.5B Instruct was trained with LoRA to turn a question into a plan. It never sees or produces sales figures. Set `INSIGHT_PLANNER=local` to plan with it. **The AWS deployment does not use it.**
+Qwen2.5 0.5B Instruct was trained with LoRA to turn a question into a plan. It never sees or produces sales figures. Set `INSIGHT_PLANNER=local` to plan with it. The AWS deployment has used it since 27 December 2026.
 
 ## In the service
 
@@ -58,7 +58,7 @@ Each planner answered the same 60 questions in [planner_test.json](planner_test.
 
 - One author wrote both the test and the training phrases, so expect a lower score from real users. The test was fixed before any training data existed (SHA-256 `5e94cdbf…64995877`), and training questions sharing five words in a row with any evaluation question are dropped.
 - The errors above have now been read. They informed the check, so this set is no longer unbiased. The fresh set replaced it, and has now been read too.
-- It takes 3.3 seconds per question on a GTX 1650. The rules take 0.02. Running it on Lambda has not been tested, and the model is too large for the current zip package.
+- It takes 3.3 seconds per question on a GTX 1650. The rules take 0.02. On AWS the model is copied from S3 when a server starts ([measurements](../DECISIONS.md#13-the-trained-model-travels-separately-from-the-code)). Time per question there is not measured yet.
 
 ## Training
 

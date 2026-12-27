@@ -39,3 +39,11 @@
 - Surprise: 3,000 generated questions with known plans found about ten faults that no test had, such as "April to June, compared with last year" read as two months. Trying the app by hand then found three more, including "top 3 only" forgetting the product group
 - Decisions: D-8
 - Screenshot: none
+
+## 27 December 2026: the trained model on AWS
+
+- Built: the live site now runs the fixed app and plans with the trained model; the engineering decisions are written up in `insight/DECISIONS.md`, sections 11 to 15
+- Done check: partly passed. The update finished, the model loaded, the data is unchanged and signed-out requests are refused. A signed-in question has not been asked since the update
+- Surprise: none
+- Decisions: none new
+- Screenshot: none

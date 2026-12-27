@@ -97,7 +97,7 @@ Results **without a language model**:
 
 ### Fine-tuned local planner
 
-A 0.5B model trained on this project's own examples plans questions on a CPU, without sending them to a provider. On 50 fresh questions it gets 43 right with its safety check, against 30 for the rules. It is off by default and not deployed. [Results, mistakes and steps](eval/tuning.md).
+A 0.5B model trained on this project's own examples plans questions on a CPU, without sending them to a provider. On 50 fresh questions it gets 43 right with its safety check, against 30 for the rules. On your own machine it is off by default; the AWS deployment uses it, with the rules as the fallback. The hosted model still writes the final answer there. [Results, mistakes and steps](eval/tuning.md).
 
 ## Scale
 
@@ -115,13 +115,21 @@ insight/.venv/Scripts/python -m unittest discover -s insight/tests -t .
 
 ## Deploy to AWS
 
-This stack was first deployed to Sydney on 26 December 2026 and loaded all three sample batches. A signed-in user has asked questions there with the live model. It is separate from `csmind-hybrid`. The Groq key must exist in SSM at `/csmind/groq/api-key`.
+This stack was first deployed to Sydney on 26 December 2026 and loaded all three sample batches. A signed-in user asked questions there with the hosted model. On 27 December 2026 it was updated to plan with the trained model. It is separate from `csmind-hybrid`. The Groq key must exist in SSM at `/csmind/groq/api-key`.
 
 ```powershell
 insight/.venv/Scripts/python -m insight.package
 aws cloudformation package --template-file insight/template.yaml --s3-bucket <artifact-bucket> --output-template-file .build/insight.yaml
 aws cloudformation deploy --template-file .build/insight.yaml --stack-name csmind-insight --region ap-southeast-2 --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND
 ```
+
+The trained planner is a separate upload, because it is too large for the code package. `insight.package` prints the folder to copy it to, which changes with the model:
+
+```powershell
+aws s3 cp insight/var/planner s3://<data-bucket>/planner/<folder>/ --recursive --exclude "*" --include genai_config.json --include model.onnx --include model.onnx.data --include tokenizer.json
+```
+
+When updating a running stack, copy the model first. Until it is there, the rules plan every question and the five-minute timer reports errors. To run without the model, deploy with `--parameter-overrides Planner=rules`.
 
 Upload each batch in order, manifest last, because the manifest triggers the load:
 
