@@ -434,6 +434,33 @@ def beside(query, also):
     return [query.model_copy(update={"start": date.fromisoformat(also[0]), "end": date.fromisoformat(also[1]), "compare": "none"})] if also else []
 
 
+def lined_up(dimensions, timed, question, known, previous=None):
+    """(dimensions, timed) that still show both periods when a question compares two of them over time.
+
+    A line over time shows its own changes, so it carries no comparison. "September to October",
+    asked after "sales by month", then lost September. So the split is dropped when only the last
+    question asked for it, and otherwise the earlier period is shown as well.
+    """
+    times = [d for d in dimensions if d in semantic.TIME]
+    if not times or timed.get("why") or not (timed.get("compare", "none") != "none" or timed.get("also")):
+        return dimensions, timed
+    timed, (found, against) = dict(timed), reading.periods(question, known)
+    if len(found) < 2 and not against and not (previous and found and re.search(reading.COMPARING, reading.plain(question))):
+        timed.pop("compare", None)       # a comparison nobody asked for
+        return dimensions, timed
+    if not set(breakdown(question.lower())) & set(semantic.TIME):
+        return [d for d in dimensions if d not in times], timed
+    start, end = date.fromisoformat(timed["from"]), date.fromisoformat(timed["to"])
+    early = [date.fromisoformat(d) for d in timed["also"]] if timed.get("also") else semantic.comparison_window(start, end, timed["compare"])
+    timed.pop("compare", None), timed.pop("also", None)
+    single = {"month": end <= semantic.month_end(start), "quarter": end < add_months(start.replace(day=1), 3)}.get(times[0], False)
+    if single and early[1] + timedelta(days=1) == start:       # two months, by month: one table of two rows
+        timed["from"] = early[0].isoformat()
+    elif early[1] >= known["first"]:
+        timed["also"] = [d.isoformat() for d in early]
+    return dimensions, timed
+
+
 def rules(question, known, who, history=()):
     text = " ".join(question.lower().replace("?", " ").replace(",", " ").split())
     start, end, dated = period(text, known)
@@ -458,14 +485,19 @@ def rules(question, known, who, history=()):
         if dimensions:
             changes["dimensions"] = dimensions[:2]
         if dated:
-            timed = reading.timing({"from": base.start.isoformat(), "to": base.end.isoformat()}, question, known, {"from": base.start.isoformat(), "to": base.end.isoformat()})
+            window = {"from": base.start.isoformat(), "to": base.end.isoformat()}
+            kept, timed = lined_up(changes.get("dimensions", base.dimensions), reading.timing(window, question, known, window), question, known, window)
+            if kept != changes.get("dimensions", base.dimensions):
+                changes["dimensions"] = kept
             changes.update(start=timed["from"], end=timed["to"], compare=timed.get("compare", base.compare))
         if names:
             changes["metrics"] = names[:3]
         changes["filters"] = {k: v for k, v in changes["filters"].items() if k not in changes.get("dimensions", base.dimensions) or k in filters}
         merged = MetricQuery.model_validate({**base.model_dump(), **changes})
         return Plan(metrics=[merged, *beside(merged, timed.get("also") if dated else None)], documents=[question] if why else [])
-    if policy or not names and not (filters and why):
+    # "September to October comparison" names no measure, so it is about sales.
+    side_by_side = not wants_documents and len(reading.periods(question, known)[0]) == 2 and re.search(rf"{reading.COMPARING}|\bdifference\b", text)
+    if policy or not names and not (filters and why) and not side_by_side:
         return Plan(documents=[question])
     names = names[:3] or ["revenue"]
     sources = {semantic.metric(n).source for n in names if n != "target_attainment"} | ({"targets"} if "target_attainment" in names else set())
@@ -481,6 +513,7 @@ def rules(question, known, who, history=()):
     if changing and not any(d in semantic.TIME for d in dimensions):
         compare = "previous_period" if re.search(r"(previous|prior) (quarter|month|period)|quarter[- ]on[- ]quarter|month[- ]on[- ]month|from last (month|quarter)", text) else "previous_year"
     timed = reading.timing({"from": start.isoformat(), "to": end.isoformat()} | ({"compare": compare} if compare != "none" else {}) | ({"why": True} if why else {}), question, known)
+    dimensions, timed = lined_up(dimensions, timed, question, known)
     start, end, compare = timed["from"], timed["to"], timed.get("compare", "none") if not any(d in semantic.TIME for d in dimensions) else "none"
     falling = bool(re.search(r"fall|fell|drop|declin|decreas|worst|lowest|bottom|weak|least|down\b|slump|miss|behind", text))
     top = re.search(r"\b(?:top|bottom|best|worst) (\d{1,2})\b", text)

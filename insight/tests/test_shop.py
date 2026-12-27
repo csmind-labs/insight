@@ -223,6 +223,49 @@ class Dates(unittest.TestCase):
         self.assertEqual(self.timing("only france", before)[:2], ("2011-09-01", "2011-09-30"))
 
 
+class SideBySide(unittest.TestCase):
+    """Two periods are both shown, whatever was asked before. Found by the owner on the live site."""
+    PATH = support.snapshot_path()
+
+    def ask(self, question, before=None, reply=None):
+        context = dict(who=support.EXECUTIVE, path=self.PATH, run_id="t", llm=False)
+        history = [{"question": before, "plan": graph.run(before, graph.Context(**context, local=False))["plan"].model_dump(mode="json")}] if before else []
+        with mock.patch.object(local, "reply", return_value=json.dumps(reply)):
+            return graph.run(question, graph.Context(**context, local=bool(reply), history=history))
+
+    def test_two_months_after_a_monthly_question(self):
+        month_by_month = {"metrics": ["revenue"], "by": ["month"], "from": "2026-09-01", "to": "2026-10-31"}
+        for reply in (None, month_by_month):
+            for question in ("WHAT SEPTEMBER TO OCTOBER COMPARISON", "september vs october", "september and october by month"):
+                with self.subTest(question, model=bool(reply)):
+                    result = self.ask(question, "sales by month in 2026", reply)
+                    self.assertEqual(result["planned_by"], "local model" if reply else "rules")
+                    self.assertEqual(result["answer"], "Revenue was $449,656 in October 2026, up 2.1% from $440,572 in September 2026 [M1].")
+
+    def test_a_comparison_that_names_no_measure_is_about_sales(self):
+        self.assertIn("$449,656 in October 2026, up 2.1%", self.ask("september to october comparison")["answer"])
+        self.assertTrue(self.ask("compare the september and october policy documents")["plan"].documents)
+
+    def test_a_date_the_model_garbles_is_read_from_the_question(self):
+        result = self.ask("september to october comparison", reply={"metrics": ["revenue"], "from": "2026-09-01", "to": "2026-0101"})
+        self.assertEqual(result["planned_by"], "local model")
+        self.assertIn("up 2.1% from $440,572", result["answer"])
+
+    def test_both_years_are_shown_month_by_month(self):
+        for question in ("compare 2026 and 2025 by month", "monthly sales this year vs last year"):
+            with self.subTest(question):
+                self.assertEqual([q.start.year for q in self.ask(question)["plan"].metrics], [2026, 2025])
+        self.assertEqual(len(self.ask("sales by month in 2026")["plan"].metrics), 1)
+
+    def test_one_month_has_no_highest_and_lowest(self):
+        self.assertEqual(self.ask("sales by month in october 2026")["answer"], "Revenue was $449,656 in October 2026 [M1].")
+
+    def test_a_wrong_direction_between_two_months_is_caught(self):
+        evidence = self.ask("september and october by month", "sales by month in 2026")["final_evidence"]
+        self.assertEqual(writer.verify("Revenue was $449,656 in October, up 2.1% [M1].", evidence), [])
+        self.assertTrue(writer.verify("Revenue fell to $449,656 in October [M1].", evidence))
+
+
 class Cleaning(unittest.TestCase):
     def row(self, invoice, code, quantity, at, price="2.0", customer=1, name="MUG", country="EIRE"):
         return (invoice, code, name, quantity, at, price, customer, country)

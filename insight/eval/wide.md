@@ -46,7 +46,7 @@ The same model and the same 100 open questions. **This is not a fair score**, be
 | | Right | Declined | Wrong |
 | --- | --- | --- | --- |
 | **With the trained model** | **94** | **3** | **3** |
-| Rules only | 68 | 26 | 6 |
+| Rules only | 69 | 25 | 6 |
 
 The six that remain:
 

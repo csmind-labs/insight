@@ -104,6 +104,15 @@ def change(row, name):
     return f"level with {show(before, unit)}" if abs(delta / before) < .0005 else f"{word} {abs(delta / before) * 100:.1f}% from {show(before, unit)}"
 
 
+def point(dimension, value):
+    """One label the way people write it: "October 2026", not "2026-10"."""
+    if dimension in ("day", "week"):
+        return date.fromisoformat(value).strftime("%d %B %Y").lstrip("0")
+    if dimension == "month":
+        return date.fromisoformat(f"{value}-01").strftime("%B %Y")
+    return " ".join(reversed(value.split("-"))) if dimension == "quarter" else str(value)
+
+
 def table_sentences(item):
     data, tag = item["data"], f"[{item['id']}]"
     rows, dimensions, names = data["rows"], data["dimensions"], data["metrics"]
@@ -118,14 +127,21 @@ def table_sentences(item):
         return lines + [f"{note} {tag}" for note in data["notes"]]
 
     def named(row):
-        return " / ".join(date.fromisoformat(row[d]).strftime("%d %B %Y").lstrip("0") if d in ("day", "week") else str(row[d]) for d in dimensions)
+        return " / ".join(point(d, row[d]) for d in dimensions)
     at = "on" if dimensions[0] == "day" else "in the week from" if dimensions[0] == "week" else "in"
     lead = names[0]
     label, unit = semantic.metric(lead).label, semantic.metric(lead).unit
     if any(d in semantic.TIME for d in dimensions):
         valued = [r for r in rows if r[lead] is not None]
         high, low = max(valued, key=lambda r: r[lead]), min(valued, key=lambda r: r[lead])
-        lines.append(f"{label} in {when} peaked at {show(high[lead], unit)} {at} {named(high)} and was lowest at {show(low[lead], unit)} {at} {named(low)} {tag}.")
+        if len(valued) == 1:       # one month has no highest and lowest
+            lines.append(f"{label} {were(lead)} {show(high[lead], unit)} {at} {named(high)}{f' for {scope}' if scope else ''} {tag}.")
+        elif pair := two_points(data, lead):
+            first, second = pair
+            moved = change({lead: second[lead], f"{lead}_previous": first[lead]}, lead)
+            lines.append(f"{label} {were(lead)} {show(second[lead], unit)} {at} {named(second)}{f' for {scope}' if scope else ''}, {moved} {at} {named(first)} {tag}.")
+        else:
+            lines.append(f"{label} in {when} peaked at {show(high[lead], unit)} {at} {named(high)} and was lowest at {show(low[lead], unit)} {at} {named(low)} {tag}.")
     elif data["previous_period"]:
         moves = [r[f"{lead}_change"] or 0 for r in rows]
         first, moved = rows[0], moves[0]
@@ -216,10 +232,19 @@ def figures(value):
             yield from figures(part)
 
 
+def two_points(data, name):
+    """(earlier, later) when the table is two dates of one measure, which people read as a comparison."""
+    if len(data["dimensions"]) != 1 or data["dimensions"][0] not in semantic.TIME:
+        return None
+    valued = sorted((r for r in data["rows"] if r.get(name) is not None), key=lambda r: r[data["dimensions"][0]])
+    return (valued[0], valued[1]) if len(valued) == 2 else None
+
+
 def directions(items):
     """The directions of change that the cited comparisons contain."""
     moves = [row.get(f"{name}_change") for e in items if e["kind"] == "metric" and e["data"]["previous_period"]
              for row in e["data"]["rows"] for name in e["data"]["metrics"]]
+    moves += [pair[1][name] - pair[0][name] for e in items if e["kind"] == "metric" for name in e["data"]["metrics"] if (pair := two_points(e["data"], name))]
     return {"up" if m > 0 else "down" for m in moves if m}
 
 
@@ -239,6 +264,9 @@ def supported(item):
                 pool.add(abs(now - before) * factor)
                 if before and factor == 1:
                     pool.add(abs(now / before - 1) * 100)
+        if pair := two_points(data, name):
+            before, now = pair[0][name], pair[1][name]
+            pool |= {abs(now - before) * factor} | ({abs(now / before - 1) * 100} if before and factor == 1 else set())
         total = data["totals"].get(name)
         if total:
             pool |= {abs(v) for v in total if v is not None}

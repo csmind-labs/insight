@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from difflib import SequenceMatcher
 
 from insight import groups, reading, semantic, shop
-from insight.planner import CHANGE, FOLLOW_UP, METRIC_WORDS, Plan, PlanError, beside, breakdown, mentions, measured, period, strangers
+from insight.planner import CHANGE, FOLLOW_UP, METRIC_WORDS, Plan, PlanError, beside, breakdown, lined_up, mentions, measured, period, strangers
 from insight.semantic import MetricQuery, add_months
 
 SYSTEM = "Turn the retail question into one JSON plan. Do not answer it."
@@ -182,7 +182,8 @@ def settle(short, question, known, previous=None, vocabulary=frozenset()):
             del short["sort"]
     where, by = short["where"], short["by"]
     try:
-        sources = MetricQuery(metrics=short["metrics"], start=short["from"], end=short["to"]).sources()
+        # The dates are read from the question below, so a slip such as "2026-0101" does not spoil the plan here.
+        sources = MetricQuery(metrics=short["metrics"], start=known["first"], end=known["last"]).sources()
     except (KeyError, ValueError, TypeError) as exc:
         raise PlanError(f"Unusable plan: {str(exc)[:200]}") from exc
     allowed = set.intersection(*(set(semantic.DIMENSIONS[s]) for s in sources))
@@ -217,8 +218,11 @@ def settle(short, question, known, previous=None, vocabulary=frozenset()):
     if by:
         short["by"] = by
     short = reading.timing(short, question, known, previous)
-    if any(d in semantic.TIME for d in short["by"]):       # a line over time shows the change itself
-        short.pop("compare", None)
+    try:
+        by, short = lined_up(short["by"], short, question, known, previous)
+    except (KeyError, TypeError, ValueError) as exc:       # dates the question does not give and the model got wrong
+        raise PlanError(f"Unusable dates: {str(exc)[:200]}") from exc
+    short["by"] = by
     return {k: v for k, v in short.items() if v or k == "where"}
 
 

@@ -47,3 +47,11 @@
 - Surprise: none
 - Decisions: none new
 - Screenshot: none
+
+## 27 December 2026: first questions on the live site
+
+- Built: a comparison of two periods now always shows both; the README is now full technical documentation
+- Done check: passed for the trained model on AWS. The owner asked six signed-in questions, which took 6.4 to 9.6 seconds, and the model planned five. For the fix, 171 Insight tests pass and no score fell
+- Surprise: "September to October", asked after "sales by month", lost September and called October both highest and lowest. Every prepared test asked such comparisons on their own, and none after a monthly question
+- Decisions: none new
+- Screenshot: none

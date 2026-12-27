@@ -95,7 +95,7 @@ The model is 402 MB and Lambda accepts [250 MB unpacked](https://docs.aws.amazon
 - Loading starts while Lambda is starting the function. A question waits up to 15 seconds and is then planned by the rules, so a slow start gives a plainer answer and not an error.
 - A timer calls the function every five minutes to keep one copy ready. Provisioned concurrency would be firmer, but is charged by the hour.
 
-Measured on AWS on 27 December 2026, from one cold start with 3,008 MB of memory: 9.7 seconds until the model was copied, checked and loaded, and 1.2 GB of memory used. Time per question there is not measured yet. On two cores of a laptop it was 2.8 to 4.0 seconds.
+Measured on AWS on 27 December 2026, from one cold start with 3,008 MB of memory: 9.7 seconds until the model was copied, checked and loaded, and 1.2 GB of memory used. The first six signed-in questions took 6.4 to 9.6 seconds each, including the hosted writer, with a peak of 1.7 GB. On two cores of a laptop, planning alone took 2.8 to 4.0 seconds.
 
 *Limit:* the timer keeps one copy warm. A second person asking at the same moment may start a new one.
 
