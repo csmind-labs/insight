@@ -23,3 +23,19 @@
 - Surprise: the owner found two faults in minutes that the 40 questions missed, because those were all written by one person and all had dates
 - Decisions: D-6
 - Screenshot: none
+
+## 27 December 2026: a wider test, asked for by the owner
+
+- Built: 200 questions in everyday wording, with answers from SQL; 100 open, 100 locked
+- Done check: passed. All 200 true answers were checked before the run; the open half ran once and the locked half has not been asked
+- Surprise: 52 of 100 right, against 40 of 40 on the earlier questions after fixes. The owner was right that we did not know how many faults there were
+- Decisions: D-7
+- Screenshot: none
+
+## 27 December 2026: the app fixed after the wider test
+
+- Built: product groups, days, weeks and weekdays, sales after refunds, two periods side by side, better follow-ups, and a plain reply to words the data cannot explain
+- Done check: 162 Insight tests pass; the 40 shop questions score 40; the evaluation gate passes with the model and with the rules; both apps were opened in a browser
+- Surprise: 3,000 generated questions with known plans found about ten faults that no test had, such as "April to June, compared with last year" read as two months. Trying the app by hand then found three more, including "top 3 only" forgetting the product group
+- Decisions: D-8
+- Screenshot: none

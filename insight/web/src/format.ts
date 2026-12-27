@@ -18,10 +18,10 @@ export function signed(value: number, unit: string, compact = false) {
 const day = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })
 export const range = (period: [string, string]) => `${day(period[0])} to ${day(period[1])}`
 export const month = (value: string) => /^\d{4}-\d{2}$/.test(value)
-  ? new Date(`${value}-01T00:00:00`).toLocaleDateString('en-AU', { month: 'short', year: '2-digit' }) : value
+  ? new Date(`${value}-01T00:00:00`).toLocaleDateString('en-AU', { month: 'short', year: '2-digit' }) : /^\d{4}-\d{2}-\d{2}$/.test(value) ? day(value) : value
 
 export const UNITS: Record<string, string> = {
-  revenue: 'currency', average_order_value: 'currency', gross_profit: 'currency', refunds: 'currency', revenue_target: 'currency',
+  revenue: 'currency', average_order_value: 'currency', gross_profit: 'currency', refunds: 'currency', sales_after_refunds: 'currency', revenue_target: 'currency',
   discount_rate: 'percent', return_rate: 'percent', gross_margin: 'percent', out_of_stock_rate: 'percent', target_attainment: 'percent',
 }
 export const unitOf = (name: string) => UNITS[name] ?? 'count'

@@ -67,3 +67,25 @@ Date: 27 December 2026 | Decided by: Claude, owner can overrule | Status: active
 - **Why:** "compare Norway and Sweden sales" reads as all sales, and asking every time is slow
 - **Trade-off:** old sales weigh as much as recent ones, so "best seller" may not mean best seller now
 - **Would change if:** people often add a date straight afterwards
+
+## D-7: Fix the app first, then train the model a second time
+
+Date: 27 December 2026 | Decided by: Claude, waiting for the owner | Status: proposed, would replace D-3
+
+- **Signal:** the model caused 19 misses in the 100 open questions, over the limit of 10 set beforehand. The app caused 29 (`insight/eval/wide.md`)
+- **Options:** train now; fix the app, then train; only fix the app
+- **Decision:** fix the app, then train
+- **Why:** the app needs new abilities, such as adding up all mugs, and the model must be taught to ask for them. Training first would mean training twice
+- **Trade-off:** looking for the problem in public (step 2) waits
+- **Would change if:** the model causes 10 misses or fewer once the app is fixed
+
+## D-8: The app is fixed, and the second training waits
+
+Date: 27 December 2026 | Decided by: owner | Status: active, follows D-7, which the owner approved
+
+- **Signal:** once the app was fixed, the open half went from 52 to 94 right with the same model, and none of the last six misses comes from the model (`insight/eval/wide.md`). These questions were used for the fixes, so this is weak evidence
+- **Options:** train straight away; finish the app and train later
+- **Decision:** finish the app and train later. The training examples are ready
+- **Why:** the owner asked to do the training later
+- **Trade-off:** wording that neither the code nor the model has met may still be misread
+- **Would change if:** the model causes more than 10 misses on questions nobody has used for fixing

@@ -18,6 +18,7 @@ from pathlib import Path
 import duckdb
 
 from insight import access, config, evaluate, service, snapshot, state
+from insight.tuning import replies as replies_file
 
 FOLDER = config.HERE / "var" / "train" / "retail"
 SAME = {"EIRE": "Ireland", "RSA": "South Africa", "USA": "United States"}
@@ -82,7 +83,10 @@ def main():
     parser.add_argument("--planner", choices=("local", "rules"), required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--again", action="store_true", help="mark the saved answers again without asking anything")
+    parser.add_argument("--fresh", action="store_true", help="ask the model again, to measure speed")
     options = parser.parse_args()
+    if options.planner == "local" and not options.again and not options.fresh:
+        replies_file.remember()
     store = snapshot.LocalStore(config.HERE / "var" / "shops" / "retail")
     version = store.current()[0]
     path, who, db = store.path(version), access.principal("score", ["executive"]), truth()

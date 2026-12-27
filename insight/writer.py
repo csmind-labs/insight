@@ -11,7 +11,7 @@ from datetime import date
 
 from contextvars import ContextVar
 
-from insight import semantic, shop
+from insight import groups, semantic, shop
 
 INSTRUCTION = """You are the writing agent of a retail analytics platform. Answer the question for a business reader, using only the evidence.
 - Lead with the direct answer. Use at most 6 short sentences, plain words and no headings.
@@ -49,6 +49,8 @@ def show(value, unit):
         return f"{value * 100:.1f}%"
     if unit == "currency":
         sign = current.get()["currency"]
+        if value < 0:
+            return "-" + show(-value, unit)
         return f"{sign}{value / 1e6:.2f} million" if abs(value) >= 1e6 else f"{sign}{value:,.0f}" if abs(value) >= 1000 else f"{sign}{value:,.2f}"
     return f"{value:,.0f}"
 
@@ -72,6 +74,7 @@ def called(name):
 
 def covering(name, values):
     """A long filter in a few words: "all countries except United Kingdom"."""
+    values = [v.strip("*") if groups.is_group(v) else v for v in values]
     left_out = [v for v in current.get().get("values", {}).get(name, ()) if v not in values]
     if len(values) > 1 and 1 <= len(left_out) <= 3:
         return f"all {plural(name)} except {' and '.join(left_out)}"
@@ -96,8 +99,8 @@ def change(row, name):
     word = "up" if delta > 0 else "down"
     if unit == "percent":
         return "level with" + f" {show(before, unit)}" if abs(delta) < .0005 else f"{word} {abs(delta) * 100:.1f} points from {show(before, unit)}"
-    if not before:
-        return f"up from {show(before, unit)}"
+    if before <= 0:       # a percentage of nothing, or of less than nothing, means nothing
+        return f"{word} from {show(before, unit)}"
     return f"level with {show(before, unit)}" if abs(delta / before) < .0005 else f"{word} {abs(delta / before) * 100:.1f}% from {show(before, unit)}"
 
 
@@ -115,13 +118,14 @@ def table_sentences(item):
         return lines + [f"{note} {tag}" for note in data["notes"]]
 
     def named(row):
-        return " / ".join(str(row[d]) for d in dimensions)
+        return " / ".join(date.fromisoformat(row[d]).strftime("%d %B %Y").lstrip("0") if d in ("day", "week") else str(row[d]) for d in dimensions)
+    at = "on" if dimensions[0] == "day" else "in the week from" if dimensions[0] == "week" else "in"
     lead = names[0]
     label, unit = semantic.metric(lead).label, semantic.metric(lead).unit
     if any(d in semantic.TIME for d in dimensions):
         valued = [r for r in rows if r[lead] is not None]
         high, low = max(valued, key=lambda r: r[lead]), min(valued, key=lambda r: r[lead])
-        lines.append(f"{label} in {when} peaked at {show(high[lead], unit)} in {named(high)} and was lowest at {show(low[lead], unit)} in {named(low)} {tag}.")
+        lines.append(f"{label} in {when} peaked at {show(high[lead], unit)} {at} {named(high)} and was lowest at {show(low[lead], unit)} {at} {named(low)} {tag}.")
     elif data["previous_period"]:
         moves = [r[f"{lead}_change"] or 0 for r in rows]
         first, moved = rows[0], moves[0]

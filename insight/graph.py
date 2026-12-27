@@ -131,9 +131,7 @@ def plan(state: State, runtime: Runtime[Context]):
         by = "rules"
         names = [] if question.isupper() else planner.strangers(question, vocabulary(context))
         chosen = planner.Plan(outside=names[0][:80]) if names else planner.rules(question, known, context.who, context.history)
-    chosen = planner.overlooked(planner.counted(chosen, question), question, known)
-    assumed = planner.dates(chosen, question, known, context.history)
-    chosen = planner.limits(planner.without(chosen, left_out, known), known)
+    chosen, assumed = planner.finish(chosen, question, known, context.who, left_out, context.history, guess=by != "model")
     return {"plan": chosen, "assumed": assumed, "planned_by": by, "plans": state.get("plans", 0) + 1, "usage": usage, "evidence": refused,
             "trace": [step("Planner", started, by=by, tasks=len(chosen.metrics) + len(chosen.sql) + len(chosen.documents), **detail)]}
 

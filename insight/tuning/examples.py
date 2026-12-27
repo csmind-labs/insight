@@ -1,8 +1,9 @@
 """Writes the training questions and their plans. Run: python -m insight.tuning.examples
 
 Each question is built together with its plan, so the plan is right by
-construction. Half use the demo catalogue and half an invented one, so the model
-learns to read the catalogue in the prompt and not to memorise ours.
+construction. A third use the demo catalogue, a third an invented one and a third
+an invented shop that sells to many countries, so the model learns to read the
+catalogue in the prompt and not to memorise ours.
 
 Nothing close to an evaluation question is written: see ``Overlap``.
 """
@@ -13,7 +14,7 @@ import re
 from collections import Counter
 from datetime import date, timedelta
 
-from insight import config, semantic, synthetic
+from insight import config, planner, reading, semantic, shop, synthetic
 from insight.semantic import add_months, month_end
 from insight import compact
 
@@ -45,17 +46,20 @@ METRICS = {
                 ["how much did we refund{w}{p}", "what did refunds add up to{w}{p}", "how much did we pay out in refunds{w}{p}"]),
     "out_of_stock_rate": (["out-of-stock rate", "stockouts", "stock-out rate", "stock availability problems", "out of stock levels"],
                           ["how often were we out of stock{w}{p}", "how bad were stock shortages{w}{p}", "how much of the time was stock missing{w}{p}"]),
+    "sales_after_refunds": (["sales after refunds", "sales less refunds", "revenue after returns", "sales minus returns", "takings net of refunds", "revenue without the refunds"],
+                            ["how much did we keep after refunds{w}{p}", "what did we make after refunds{w}{p}", "how much did we sell{w}{p} after taking off returns"]),
     "revenue_target": (["revenue target", "sales target", "budgeted revenue", "planned sales", "target"],
                        ["what were we meant to sell{w}{p}", "what target was set{w}{p}", "how much were we planning to sell{w}{p}"]),
     "target_attainment": (["target attainment", "performance against target", "sales against budget", "revenue versus plan", "progress to target"],
                           ["did we reach target{w}{p}", "how close were we to budget{w}{p}", "were we ahead of plan{w}{p}", "did we make our number{w}{p}", "how are we tracking against target{w}{p}"]),
 }
 WEIGHTS = {"revenue": 6, "units": 3, "orders": 3, "return_rate": 3, "gross_profit": 3, "gross_margin": 3, "returned_units": 2, "refunds": 2,
-           "average_order_value": 2, "discount_rate": 2, "out_of_stock_rate": 2, "target_attainment": 3, "revenue_target": 1}
+           "average_order_value": 2, "discount_rate": 2, "out_of_stock_rate": 2, "target_attainment": 3, "revenue_target": 1, "sales_after_refunds": 2}
 DIMENSIONS = {"region": ["region"], "category": ["category", "department", "product category"], "store": ["store", "shop", "branch", "location"],
               "product": ["product", "item", "line"], "supplier": ["supplier", "brand", "vendor"], "channel": ["channel", "sales channel"],
               "segment": ["customer segment", "customer type", "segment", "customer group"], "return_reason": ["return reason", "reason"],
-              "month": ["month"], "quarter": ["quarter"]}
+              "month": ["month"], "quarter": ["quarter"], "week": ["week"], "day": ["day"], "weekday": ["day of the week", "weekday"]}
+CALENDAR = {"month", "quarter", "week", "day", "weekday"}
 PLURAL = {"category": "categories", "department": "departments", "product category": "product categories", "branch": "branches"}
 ALIASES = {"Online": ["online", "the website", "web", "online channel", "the online shop"], "Store": ["in store", "in-store", "physical shops", "over the counter"],
            "Consumer": ["consumer", "ordinary shoppers", "consumers", "retail customers"], "Trade": ["trade", "trade customers", "business customers", "trade accounts"],
@@ -85,6 +89,24 @@ def known_demo(rng):
     return {"values": values, "first": synthetic.START, "last": synthetic.END if rng.random() < .6 else ending(rng, 2026)}
 
 
+COUNTRIES = [*shop.PEOPLE, "Hungary", "Romania", "Croatia", "Malta", "Mexico", "Chile", "Kenya", "Singapore", "Malaysia", "Turkey", "Estonia", "Latvia"]
+FAMILIES = ("Soap Dish;Wind Chime;Garden Gnome;Photo Album;Pencil Case;Bath Salts;Oven Glove;Egg Cup;Money Box;Key Ring;Wine Rack;Sewing Kit;Plant Pot;Bird Feeder;Chopping Board;Picture Hook;Hot Sauce;Dog Lead;Bike Pump;"
+            "Rucksack;Umbrella;Slipper;Bracelet;Necklace;Jigsaw;Crayon;Coaster;Napkin;Spatula;Thermos;Torch;Whistle;Scrapbook;Ribbon;Marble;Skipping Rope;Beach Towel;Wallet;Trivet;Colander").split(";")
+STYLES = "Red;Blue;Green;Retro;Striped;Spotty;Wooden;Ceramic;Floral;Tartan;Silver;Gold;Alpine;Nautical;Woodland;Paisley;Rainbow;Ivory;Charcoal;Daisy;Robin;Owl;Fox;Strawberry;Lemon;Polar Bear;Dinosaur;Pirate".split(";")
+
+
+def known_shop(rng):
+    """A small shop: sales and returns by product, country and date, with a long product list and nothing else."""
+    products = {f"{style} {family}" if rng.random() < .8 else f"{family} {style} Design" for family in rng.sample(FAMILIES, rng.randint(18, len(FAMILIES))) for style in rng.sample(STYLES, rng.randint(6, 14))}
+    shout = rng.random() < .6
+    values = {name: [] for name in ("region", "category", "store", "product", "supplier", "channel", "segment", "return_reason")}
+    countries = rng.sample(COUNTRIES, rng.randint(3, 38))
+    values |= {"region": sorted(countries), "product": sorted(p.upper() if shout else p for p in products)}
+    last = ending(rng, rng.randint(2010, 2027))
+    whose = {"name": "The shop", "currency": "$", "place": "country", "lacks": shop.NEEDS, "words": {}, "sample": False, "home": rng.choice(countries)}
+    return {"values": values, "first": date(last.year - rng.randint(1, 3), 1, 1), "last": last, "shop": whose}
+
+
 def ending(rng, year):
     day = date(year, rng.randint(1, 12), 1)
     return month_end(day) if rng.random() < .8 else day.replace(day=rng.randint(9, 28))
@@ -104,8 +126,15 @@ def period(rng, known, kinds=None):
     first, last = known["first"], known["last"]
     year = rng.choice([last.year, last.year, last.year - 1])
     kind = kinds and rng.choice(kinds) or rng.choices(
-        ("quarter", "month", "year", "relative", "recent", "since", "half", "days", "months", "none"), (22, 22, 10, 16, 8, 6, 5, 5, 5, 5))[0]
-    if kind == "quarter":
+        ("quarter", "month", "year", "relative", "recent", "since", "half", "days", "months", "none", "around"), (20, 20, 10, 18, 8, 6, 5, 4, 5, 9, 5))[0]
+    if kind == "around":       # one or two days, or a week
+        start = date(year, rng.randint(1, 12), rng.randint(1, 28))
+        if rng.random() < .3:
+            start = reading.week_of(start)
+            phrase, end = rng.choice([" in the week starting ", " for the week of ", " in the week beginning "]) + f"{start.day} {MONTHS[start.month - 1]} {start.year}", start + timedelta(days=6)
+        else:
+            phrase, end = rng.choice([f" on {start.day} {MONTHS[start.month - 1]} {start.year}", f" on {MONTHS[start.month - 1]} {start.day} {start.year}", f" on {start.day}{'th' if 3 < start.day < 21 else {1: 'st', 2: 'nd', 3: 'rd'}.get(start.day % 10, 'th')} {MONTHS[start.month - 1][:3]} {start.year}"]), start
+    elif kind == "quarter":
         q = rng.randint(1, 4)
         start = date(year, q * 3 - 2, 1)
         phrase = rng.choice([f" in Q{q} {year}", f" in Q{q} {year}", f" Q{q} {year}", f" for Q{q} {year}", f" in the {ORDINALS[q - 1]} quarter of {year}", f" during {year} Q{q}",
@@ -126,7 +155,7 @@ def period(rng, known, kinds=None):
         quarter = date(last.year, (last.month - 1) // 3 * 3 + 1, 1)
         phrase, start, end = rng.choice([
             (rng.choice([" last quarter", " in the last quarter", " in the previous quarter"]), add_months(quarter, -3), quarter - timedelta(days=1)), (rng.choice([" this quarter", " so far this quarter"]), quarter, last),
-            (rng.choice([" last month", " this month", " in the latest month"]), last.replace(day=1), last), (rng.choice([" this year", " so far this year", " year to date", " YTD"]), date(last.year, 1, 1), last),
+            (rng.choice([" last month", " in the last month", " last month"]), reading.latest_month(last), min(last, month_end(reading.latest_month(last)))), (rng.choice([" this month", " so far this month"]), last.replace(day=1), last), (rng.choice([" this year", " so far this year", " year to date", " YTD"]), date(last.year, 1, 1), last),
             (rng.choice([" last year", " over last year"]), date(last.year - 1, 1, 1), date(last.year - 1, 12, 31))])
         kind = "month" if "month" in phrase else "quarter" if "quarter" in phrase else "year"
     elif kind == "recent":
@@ -158,6 +187,8 @@ def period(rng, known, kinds=None):
 
 
 def spoken(rng, name, value):
+    if name == "product" and value.isupper():
+        value = value.lower()
     if value in ALIASES:
         return rng.choice(ALIASES[value])
     if name == "product" and rng.random() < .4 and not value.endswith("s"):
@@ -177,17 +208,27 @@ def filters(rng, known, names, count):
     for name in dict.fromkeys(rng.choices(pool, [weights[n] for n in pool], k=count)):
         if name in ("category", "supplier", "product") and {"category", "supplier", "product"} & set(chosen) and (name == "product" or "product" in chosen):
             continue
-        several = rng.random() < .1 and name not in ("channel", "return_reason")
+        several = rng.random() < .1 and name not in ("channel", "return_reason") and not small(known)
         values = rng.sample(known["values"][name], 2 if several else 1)
         chosen[name] = values
         text = rng.choice([" and ", " and ", " plus "]).join(spoken(rng, name, v) for v in values)
+        if name == "product" and small(known) and rng.random() < .65:       # "soap dishes", not one of them
+            text = plural(rng.choice([f for f in FAMILIES if f.lower() in values[0].lower()]).lower())
         said.append({"region": rng.choice([" in ", " in ", " for ", " across "]), "store": rng.choice([" in ", " at ", " for "]), "channel": " " if text.startswith(("in ", "in-", "over")) else rng.choice([" through ", " from ", " for "]),
                      "segment": rng.choice([" from ", " for ", " to "]), "return_reason": rng.choice([" because of ", " marked "])}.get(name, rng.choice([" for ", " on ", " of ", " for "])) + text)
     rng.shuffle(said)
     return "".join(said), chosen
 
 
-def available(metric):
+def small(known):
+    return "shop" in known
+
+
+def available(metric, known):
+    return [d for d in splits(metric) if d not in known.get("shop", {}).get("lacks", ())]
+
+
+def splits(metric):
     sources = ("sales", "targets") if metric == "target_attainment" else (semantic.metric(metric).source,)
     return [d for d in semantic.DIMENSIONS[sources[0]] if all(d in semantic.DIMENSIONS[s] for s in sources)]
 
@@ -197,13 +238,16 @@ def plan(metrics, start, end, by=(), where=None, **more):
     return {k: v for k, v in short.items() if v} | {k: v for k, v in more.items() if v}
 
 
-def pick(rng):
-    name = rng.choices(list(WEIGHTS), list(WEIGHTS.values()))[0]
+def pick(rng, known, only=None):
+    names = [n for n in only or WEIGHTS if n not in known.get("shop", {}).get("lacks", ())]
+    name = rng.choices(names, [WEIGHTS[n] for n in names])[0]
     return name, *METRICS[name]
 
 
 def plural(word):
-    return PLURAL.get(word, word + "s")
+    if re.search(r"[^s]s$", word):
+        return word
+    return PLURAL.get(word) or word.replace("day of", "days of") if word in PLURAL or "day of" in word else word + ("es" if re.search(r"(x|sh|ch|ss)$", word) else "s")
 
 
 def join(rng, noun, w, p):
@@ -213,12 +257,12 @@ def join(rng, noun, w, p):
 
 
 def simple(rng, known):
-    metric, nouns, forms = pick(rng)
-    w, where = filters(rng, known, available(metric), rng.choice([0, 1, 1, 1, 2, 2]))
+    metric, nouns, forms = pick(rng, known)
+    w, where = filters(rng, known, available(metric, known), rng.choice([0, 1, 1, 1, 2, 2]))
     p, start, end, _ = period(rng, known)
     metrics = [metric]
     if rng.random() < .1:
-        other = rng.choice([m for m in METRICS if m != metric and semantic.metric(m).source == semantic.metric(metric).source and m != "target_attainment"] or [metric])
+        other = rng.choice([m for m in METRICS if m not in (metric, "sales_after_refunds", *known.get("shop", {}).get("lacks", ())) and metric != "sales_after_refunds" and semantic.metric(m).source == semantic.metric(metric).source and m != "target_attainment"] or [metric])
         if other != metric and metric != "target_attainment":
             return join(rng, f"{rng.choice(nouns)} and {rng.choice(METRICS[other][0])}", w, p), plan([metric, other], start, end, where=where)
     question = rng.choice(forms).format(w=w, p=p) if rng.random() < .45 else join(rng, rng.choice(nouns), w, p)
@@ -226,25 +270,27 @@ def simple(rng, known):
 
 
 def breakdown(rng, known):
-    metric, nouns, _ = pick(rng)
-    options = available(metric)
-    if rng.random() < .1:
+    metric, nouns, _ = pick(rng, known)
+    options = available(metric, known)
+    if rng.random() < .1 and not small(known):
         metric, nouns, options = "returned_units", ["returns"], semantic.DIMENSIONS["returns"]
         w, where = filters(rng, known, ["region", "category", "store", "product", "supplier"], rng.randint(0, 1))
         p, start, end, _ = period(rng, known)
         return rng.choice([f"what are the main reasons for returns{w}{p}", f"return reasons{w}{p}", f"what reasons do customers give for returning things{w}{p}", f"split returns by reason{w}{p}", f"most common return reason{w}{p}"]), \
             plan([metric], start, end, ["return_reason"], where)
-    noun, dimension = rng.choice(nouns), rng.choice([d for d in options if d != "return_reason"])
+    noun, dimension = rng.choice(nouns), rng.choices([d for d in options if d != "return_reason"], [.4 if d in ("day", "week", "weekday") else 1 for d in options if d != "return_reason"])[0]
     word = rng.choice(DIMENSIONS[dimension])
     w, where = filters(rng, known, [d for d in options if d not in (dimension, "return_reason") and not (dimension == "category" and d == "product")], rng.choice([0, 0, 1, 1, 2]))
-    if dimension in semantic.TIME:
-        p, start, end, _ = period(rng, known, ("year", "half", "since", "recent") if dimension == "month" else ("year", "since"))
-        ly = "monthly" if dimension == "month" else "quarterly"
+    if dimension in CALENDAR:
+        p, start, end, _ = period(rng, known, {"month": ("year", "half", "since", "recent"), "quarter": ("year", "since"), "day": ("month", "days", "relative"), "week": ("quarter", "month", "half", "recent")}.get(dimension, ("quarter", "year", "none", "month", "half")))
+        ly = {"month": "monthly", "quarter": "quarterly", "day": "daily", "week": "weekly", "weekday": "day by day of the week"}[dimension]
+        if dimension == "weekday" or rng.random() < .3:
+            return peaks(rng, metric, noun, dimension, w, p), plan([metric], start, end, [dimension], where)
         return rng.choice([f"{ly} {noun}{w}{p}", f"{noun} by {dimension}{w}{p}", f"show {noun} for each {dimension}{w}{p}", f"{noun} trend by {dimension}{w}{p}", f"plot {ly} {noun}{w}{p}", f"how has {noun} moved each {dimension}{w}{p}",
                            f"{noun}{w} {dimension} by {dimension}{p}"]), plan([metric], start, end, [dimension], where)
     p, start, end, _ = period(rng, known)
     if rng.random() < .15:
-        second = rng.choice([d for d in options if d not in (dimension, "return_reason", *where)])
+        second = rng.choice([d for d in options if d not in (dimension, "return_reason", *where) and d not in CALENDAR] or ["month"])
         other = rng.choice(DIMENSIONS[second])
         return rng.choice([f"{noun} by {word} and {other}{w}{p}", f"break {noun} down by {word} and {other}{w}{p}", f"{noun} for each {word} by {other}{w}{p}"]), plan([metric], start, end, [dimension, second], where)
     good = semantic.metric(metric).higher_is_better
@@ -267,6 +313,95 @@ def breakdown(rng, known):
     return rng.choice([f"which {word} is worst for {noun}{w}{p}", f"where is {noun} highest by {word}{w}{p}", f"which {plural(word)} have the biggest problem with {noun}{w}{p}"]), plan([metric], start, end, [dimension], where)
 
 
+def peaks(rng, metric, noun, dimension, w, p):
+    word = rng.choice(DIMENSIONS[dimension])
+    good = rng.choice(["best", "strongest", "biggest"]) if semantic.metric(metric).higher_is_better else rng.choice(["worst", "highest"])
+    return rng.choice([f"{noun} by {word}{w}{p}", f"what {word} had the highest {noun}{w}{p}", f"which {word} had the most {noun}{w}{p}", f"{good} {word} for {noun}{w}{p}", f"when were {noun} highest, by {word}{w}{p}", f"show {noun} for each {word}{w}{p}"])
+
+
+def sellers(rng, known):
+    """Selling and buying words. Shopkeepers rarely say "rank products by units"."""
+    n, p = rng.choice([None, None, None, *NUMBERS]), period(rng, known)
+    few = "" if n is None else f" {rng.choice([n, NUMBERS[n]])}"
+    w, where = filters(rng, known, ["region", "store", "category", "supplier", "channel", "segment"] if not small(known) else ["region"], rng.choice([0, 1, 1]))
+    if rng.random() < .15 and small(known):
+        w, where = filters(rng, known, ["product"], 1)
+    if rng.random() < .3:
+        good, metric = rng.random() < .7, "units" if rng.random() < .4 else "revenue"
+        place = rng.choice([d for d in available(metric, known) if d in ("region", "store", "segment", "supplier", "category")])
+        if place in where:
+            w, where = "", {}
+        word = rng.choice(DIMENSIONS[place])
+        if metric == "units":
+            q = rng.choice([f"which {word} {'buys' if place in ('region', 'segment') else 'sells'} the {'most' if good else 'fewest'} items{w}{p[0]}", f"which {word} sold the {'most' if good else 'fewest'} units{w}{p[0]}"])
+        else:
+            q = rng.choice([f"which {word} {'spends' if place in ('region', 'segment') else 'earns'} the {'most' if good else 'least'}{w}{p[0]}", f"which {word} is our {'biggest' if good else 'smallest'}{w}{p[0]}", f"which {word} brings in the {'most' if good else 'least'} money{w}{p[0]}",
+                            f"{'biggest' if good else 'smallest'}{few} {plural(word)}{w}{p[0]}"])
+            if place == "region" and rng.random() < .3:
+                q = f"where do we {rng.choice(['earn', 'make', 'take'])} the {'most' if good else 'least'}{w}{p[0]}"
+        return q, plan([metric], p[1], p[2], [place], where, sort=None if good else "asc", top=n if few and few in q else None)
+    if rng.random() < .22:
+        q = rng.choice([f"slowest{few} sellers{w}{p[0]}", f"what is not selling{w}{p[0]}", f"which items hardly sell{w}{p[0]}", f"our{few} least popular products{w}{p[0]}", f"worst{few} selling items{w}{p[0]}", f"what sells the least{w}{p[0]}", f"{few.strip() or 'the'} slow movers{w}{p[0]}"])
+        return q, plan(["units"], p[1], p[2], ["product"], where, sort="asc", top=n if few and few.strip() in q else None)
+    if "region" in where and rng.random() < .5:
+        name = where["region"][0]
+        q = rng.choice([f"what do people in {name} buy most{p[0]}", f"what sells best in {name}{p[0]}", f"favourite items in {name}{p[0]}", f"what is {name} buying{p[0]}", f"what does {name} like to order{p[0]}"])
+        return q, plan(["units"], p[1], p[2], ["product"], {"region": [name]})
+    if rng.random() < .25:
+        q = rng.choice([f"which products make us the most{w}{p[0]}", f"what earns the most{w}{p[0]}", f"top{few} earners{w}{p[0]}", f"which{few} items bring in the most money{w}{p[0]}", f"our{few} biggest products{w}{p[0]}"])
+        return q, plan(["revenue"], p[1], p[2], ["product"], where, top=n if few and few in q else None)
+    q = rng.choice([f"top{few} sellers{w}{p[0]}", f"best{few} sellers{w}{p[0]}", f"our{few} bestsellers{w}{p[0]}", f"most popular{few} items{w}{p[0]}", f"what sold best{w}{p[0]}", f"what is popular{w}{p[0]}", f"what are people buying{w}{p[0]}", f"hottest{few} products{w}{p[0]}",
+                    f"what flew off the shelves{w}{p[0]}", f"which{few} things sell the most{w}{p[0]}", f"what do customers order most{w}{p[0]}", f"fastest{few} movers{w}{p[0]}", f"number one seller{w}{p[0]}", f"best selling{few} products{w}{p[0]}"])
+    return q, plan(["units"], p[1], p[2], ["product"], where, top=n if few and few in q else None)
+
+
+def names(rng, known):
+    """Two to four names set side by side, which asks for each and not the sum."""
+    metric, nouns, _ = pick(rng, known)
+    options = [d for d in available(metric, known) if d in ("region", "store", "category", "supplier", "channel", "segment") and len(known["values"][d]) > 1]
+    name = rng.choice(options)
+    values = rng.sample(known["values"][name], min(len(known["values"][name]), rng.choice([2, 2, 2, 3, 3, 4])))
+    said = [ALIASES.get(v, [v])[0] for v in values]
+    noun, p = rng.choice(nouns), period(rng, known)
+    w, where = filters(rng, known, [d for d in available(metric, known) if d != name and d != "return_reason" and not {d, name} <= {"category", "supplier", "product"} and not {d, name} <= {"region", "store"}], rng.choice([0, 0, 1]))
+    listed = rng.choice([" vs ", " versus ", " or ", " against "]).join(said) if len(said) == 2 else rng.choice([", ".join(said[:-1]) + rng.choice([" and ", " or ", " vs "]) + said[-1], " vs ".join(said), " ".join(said)])
+    both = ", ".join(said[:-1]) + " and " + said[-1]
+    q = rng.choice([f"{listed} {noun}{w}{p[0]}", f"compare {both} on {noun}{w}{p[0]}", f"{noun} {listed}{w}{p[0]}", f"compare {noun} for {both}{w}{p[0]}", f"how do {both} compare on {noun}{w}{p[0]}", f"difference between {both} in {noun}{w}{p[0]}", f"{noun}: {listed}{w}{p[0]}"])
+    if metric == "revenue" and rng.random() < .4:
+        q = rng.choice([f"who sold more, {listed}{w}{p[0]}", f"which did better, {listed}{w}{p[0]}", f"{listed}{w}{p[0]}", f"compare {both}{w}{p[0]}"])
+    return q, plan([metric], p[1], p[2], [name], {name: values} | where)
+
+
+def movement(rng, known):
+    """A trend, or a busy or quiet time, with no word such as "monthly"."""
+    metric, nouns, _ = pick(rng, known, ("revenue", "units", "orders", "refunds", "returned_units", "sales_after_refunds", "average_order_value"))
+    w, where = filters(rng, known, [d for d in available(metric, known) if d != "return_reason"], rng.choice([0, 1, 1]))
+    if rng.random() < .5:
+        p, noun = period(rng, known, ("year", "half", "since", "recent", "none")), rng.choice(nouns)
+        return rng.choice([f"{noun} trend{w}{p[0]}", f"trend in {noun}{w}{p[0]}", f"how have {noun} moved over time{w}{p[0]}", f"{noun} over time{w}{p[0]}", f"chart {noun} over time{w}{p[0]}", f"what is the trend for {noun}{w}{p[0]}"]), plan([metric], p[1], p[2], ["month"], where)
+    dimension = rng.choice(["month", "day", "week", "weekday", "quarter"])
+    p, word, busy = period(rng, known, ("year", "half", "recent", "none")), rng.choice(DIMENSIONS[dimension]), rng.random() < .65
+    w, where = filters(rng, known, [d for d in available("orders", known)], rng.choice([0, 0, 1]))
+    q = rng.choice([f"{'busiest' if busy else 'quietest'} {word}{w}{p[0]}", f"what was our {'busiest' if busy else 'quietest'} {word}{w}{p[0]}", f"which {word} was {'busiest' if busy else 'slowest'}{w}{p[0]}", f"which {word} is the {'busiest' if busy else 'quietest'}{w}{p[0]}"])
+    return q, plan(["orders"], p[1], p[2], [dimension], where, sort=None if busy else "asc")
+
+
+def subject(rng, known):
+    """The name comes first: "did Leeds make its number"."""
+    metric = rng.choice([m for m in ("target_attainment", "return_rate", "returned_units", "revenue", "units", "discount_rate", "gross_margin", "average_order_value", "out_of_stock_rate") if m not in known.get("shop", {}).get("lacks", ())])
+    options = [d for d in available(metric, known) if d in ("region", "store", "category", "supplier", "product")]
+    name = rng.choice(options)
+    value, p = rng.choice(known["values"][name]), period(rng, known)
+    x = spoken(rng, name, value) if name != "region" else value
+    forms = {"target_attainment": [f"has {x} reached its target{p[0]}", f"is {x} on budget{p[0]}", f"{x} against target{p[0]}", f"how far off target is {x}{p[0]}", f"is {x} ahead of plan{p[0]}"],
+             "return_rate": [f"is {x} returned often{p[0]}", f"what share of {x} came back{p[0]}", f"do people return {x} a lot{p[0]}", f"what portion of {x} gets sent back{p[0]}", f"percent of {x} returned{p[0]}"],
+             "returned_units": [f"how many {x} came back{p[0]}", f"number of {x} sent back{p[0]}"] if name == "product" else [f"how many items did {x} send back{p[0]}", f"how much came back from {x}{p[0]}, in units"],
+             "revenue": [f"how is {x} doing{p[0]}", f"how did {x} go{p[0]}", f"what did {x} bring in{p[0]}", f"is {x} doing well{p[0]}", f"{x}{p[0]}"], "units": [f"how many {x} went out{p[0]}", f"how many {x} sold{p[0]}"] if name == "product" else [f"how many items did {x} shift{p[0]}"],
+             "discount_rate": [f"how heavily is {x} discounted{p[0]}", f"are we giving away too much on {x}{p[0]}"], "gross_margin": [f"what margin does {x} make{p[0]}", f"how profitable is {x}, as a percentage{p[0]}"],
+             "average_order_value": [f"what does {x} spend per order{p[0]}", f"typical order size for {x}{p[0]}"], "out_of_stock_rate": [f"how often is {x} out of stock{p[0]}", f"does {x} run out a lot{p[0]}"]}[metric]
+    return rng.choice(forms), plan([metric], p[1], p[2], where={name: [value]})
+
+
 def versus(rng, unit):
     """(phrase, compare) for a period of this kind."""
     if unit in ("quarter", "month") and rng.random() < .45:
@@ -277,15 +412,19 @@ def versus(rng, unit):
 
 
 def compare(rng, known):
-    metric, nouns, _ = pick(rng)
-    noun, options = rng.choice(nouns), [d for d in available(metric) if d != "return_reason"]
+    if rng.random() < .3:
+        return periods(rng, known)
+    metric, nouns, _ = pick(rng, known)
+    noun, options = rng.choice(nouns), [d for d in available(metric, known) if d != "return_reason"]
     p, start, end, unit = period(rng, known, ("quarter", "month", "half", "relative", "quarter", "month"))
     v, how = versus(rng, unit)
     if rng.random() < .35:
-        dimension = rng.choice([d for d in options if d not in semantic.TIME])
+        dimension = rng.choice([d for d in options if d not in CALENDAR])
         word = rng.choice(DIMENSIONS[dimension])
         w, where = filters(rng, known, [d for d in options if d != dimension and not (dimension == "category" and d == "product")], rng.choice([0, 0, 1]))
         up = rng.random() < .5
+        if metric == "revenue" and rng.random() < .5:
+            return rng.choice([f"which {plural(word)} {'grew' if up else 'slipped'} the most{w}{p}{v}", f"which {word} {'improved' if up else 'got worse'} most{w}{p}{v}", f"{'biggest risers' if up else 'biggest fallers'} by {word}{w}{p}{v}"]), plan([metric], start, end, [dimension], where, compare=how)
         return rng.choice([f"which {plural(word)} {'gained' if up else 'lost'} the most {noun}{w}{p}{v}", f"change in {noun} by {word}{w}{p}{v}", f"{noun} by {word}{w}{p}{v}", f"where did {noun} {'rise' if up else 'fall'} most by {word}{w}{p}{v}"]), \
             plan([metric], start, end, [dimension], where, compare=how)
     w, where = filters(rng, known, options, rng.choice([0, 1, 1, 2]))
@@ -293,12 +432,27 @@ def compare(rng, known):
         plan([metric], start, end, where=where, compare=how)
 
 
+def periods(rng, known):
+    """Two periods named in full: the later one is asked about, the earlier one is what it is compared with."""
+    metric, nouns, _ = pick(rng, known)
+    first, last, kind = known["first"], known["last"], rng.choice(["month", "quarter", "year", "month before", "quarter before"])
+    size = 3 if "quarter" in kind else 12 if kind == "year" else 1
+    options = [d for n in range((last.year - first.year + 1) * 12 // size) if month_end(add_months(d := add_months(first, n * size), size - 1)) <= last and add_months(d, -(size if "before" in kind else 12)) >= first]
+    if not options:
+        return compare(rng, known)
+    start = rng.choice(options)
+    before = add_months(start, -(size if "before" in kind else 12))
+    a, b = (f"{MONTHS[d.month - 1]} {d.year}" if size == 1 else f"Q{d.month // 3 + 1} {d.year}" if size == 3 else str(d.year) for d in (start, before))
+    w, where = filters(rng, known, [d for d in available(metric, known) if d != "return_reason"], rng.choice([0, 0, 1]))
+    noun = rng.choice(nouns)
+    return rng.choice([f"{noun}{w} {a} vs {b}", f"{noun}{w} {b} vs {a}", f"compare {noun}{w} in {a} with {b}", f"compare {b} and {a} {noun}{w}", f"was {noun}{w} higher in {a} than in {b}", f"{noun}{w} in {a} against {b}", f"how did {a} compare to {b} on {noun}{w}"]), \
+        plan([metric], start, month_end(add_months(start, size - 1)), where=where, compare="previous_period" if "before" in kind else "previous_year")
+
+
 def why(rng, known):
-    metric, nouns, _ = pick(rng)
-    while metric == "revenue_target":
-        metric, nouns, _ = pick(rng)
+    metric, nouns, _ = pick(rng, known, [m for m in WEIGHTS if m != "revenue_target"])
     p, start, end, _ = period(rng, known, ("quarter", "month", "quarter", "month", "relative", "since", "half", "recent"))
-    w, where = filters(rng, known, [d for d in available(metric) if d != "return_reason"], rng.choice([0, 1, 1, 2]))
+    w, where = filters(rng, known, [d for d in available(metric, known) if d != "return_reason"], rng.choice([0, 1, 1, 2]))
     noun = rng.choice(nouns)
     down, up = rng.choice(["fall", "drop", "decline", "slip", "go down", "weaken"]), rng.choice(["rise", "increase", "climb", "go up", "grow", "spike"])
     move = rng.choice([down, up])
@@ -311,37 +465,54 @@ def why(rng, known):
 
 
 def followup(rng, known):
-    _, before = rng.choice([simple, simple, breakdown])(rng, known)
+    _, before = rng.choice([simple, simple, breakdown, sellers])(rng, known)
     before = {k: v for k, v in before.items() if k not in ("top", "sort")}
     after = json.loads(json.dumps(before))
-    metric, options = before["metrics"][0], available(before["metrics"][0])
+    metric, options = before["metrics"][0], available(before["metrics"][0], known)
     by, where = before.get("by", []), before.get("where", {})
-    change = rng.choice(["swap", "swap", "add", "period", "period", "metric", "by", "by", "compare"])
-    if change == "swap" and where:
+    change = rng.choice(["swap", "swap", "add", "period", "period", "metric", "by", "by", "compare", "few", "few", "their", "before", "against"])
+    if change == "few" and by and by[0] not in CALENDAR:
+        n, low = rng.choice(list(NUMBERS)), rng.random() < .35
+        said = rng.choice([n, NUMBERS[n]])
+        return rng.choice([f"just the bottom {said}", f"bottom {said} only", f"the lowest {said}"] if low else [f"just the top {said}", f"top {said} only", f"only the first {said}", f"the best {said} please"]), ordered(after | {"sort": "asc" if low else None, "top": n}), before
+    if change == "their" and where and "product" in options and not {"product", "category", "supplier"} & {*where, *by} and not by:
+        after |= {"metrics": ["units"], "by": ["product"]}
+        return rng.choice(["what did they buy", "and what do they buy most", "what were their favourites", "which products did they go for", "their top sellers"]), ordered(after), before
+    if change == "before" and not {"compare"} & set(before):
+        start, end = semantic.comparison_window(date.fromisoformat(before["from"]), date.fromisoformat(before["to"]), "previous_period")
+        unit = {27: "month", 28: "month", 29: "month", 30: "month", 89: "quarter", 90: "quarter", 91: "quarter"}.get((date.fromisoformat(before["to"]) - date.fromisoformat(before["from"])).days, "period")
+        if start >= known["first"]:
+            return rng.choice([f"and the {unit} before", f"what about the {unit} before that", f"and the previous {unit}", f"now the {unit} before"]), after | {"from": start.isoformat(), "to": end.isoformat()}, before
+    if change == "against" and not set(by) & CALENDAR and before["from"][5:] == "01-01" and before["to"][5:] == "12-31" and int(before["from"][:4]) > known["first"].year:
+        year = int(before["from"][:4]) - 1
+        return rng.choice([f"compare that with {year}", f"how does that compare with {year}", f"is it better than {year}", f"and against {year}"]), ordered(after | {"compare": "previous_year"}), before
+    if change == "swap" and where and not (small(known) and "product" in where):
         name = rng.choice(list(where))
         value = rng.choice([v for v in known["values"][name] if v not in where[name]])
         after["where"][name], said = [value], spoken(rng, name, value)
         return rng.choice([f"what about {said}", f"how about {said}", f"and {said}", f"and for {said}", f"now {said}", f"same for {said}", f"do {said} instead"]), after, before
     if change == "add":
-        w, extra = filters(rng, known, [d for d in options if d not in (*where, *by, "return_reason") and not (d == "product" and {"category", "supplier"} & {*where, *by})], 1) if len(where) < 2 else ("", {})
+        w, extra = filters(rng, known, [d for d in options if d not in (*where, *by, "return_reason") and not (d == "product" and {"category", "supplier"} & {*where, *by})], 1) if len(where) < 2 and not small(known) else ("", {})
         if extra:
             after["where"] = where | extra
             said = " and ".join(spoken(rng, n, v) for n, values in extra.items() for v in values)
             return rng.choice([f"only {said}", f"just {said}", f"narrow it to {said}", f"limit that to {said}", f"only{w}", f"now only show {said}"]), after, before
     if change == "metric":
-        same = [m for m in METRICS if m != metric and set(by) | set(where) <= set(available(m))]
+        same = [m for m in METRICS if m != metric and m not in known.get("shop", {}).get("lacks", ()) and set(by) | set(where) <= set(available(m, known))]
         if same:
             other = rng.choice(same)
             after["metrics"], said = [other], rng.choice(METRICS[other][0])
             return rng.choice([f"and {said}", f"what about {said}", f"now show {said}", f"same but for {said}", f"how about the {said}", f"and the {said}"]), after, before
     if change == "by" and not by:
-        dimension = rng.choice([d for d in options if d not in where and d != "return_reason" and not (d == "category" and "product" in where)])
+        dimension = rng.choice([d for d in options if d not in where and d != "return_reason" and not (d == "category" and "product" in where) and d not in ("day", "weekday")])
         after["by"], word = [dimension], rng.choice(DIMENSIONS[dimension])
         return rng.choice([f"break it down by {word}", f"split that by {word}", f"by {word}", f"per {word} please", f"can I see it by {word}", f"now by {word}", f"which {word} is that mostly"]), ordered(after), before
-    if change == "compare" and not set(by) & set(semantic.TIME):
+    if change == "compare" and not set(by) & CALENDAR:
         phrase, how = rng.choice([("compared with last year", "previous_year"), ("versus the same period last year", "previous_year"), ("is that better than last year", "previous_year"), ("compared with the period before", "previous_period"), ("against the previous period", "previous_period")])
         return rng.choice([phrase, f"and {phrase}", f"show that {phrase}"]), after | {"compare": how}, before
     p, start, end, _ = period(rng, known, ("quarter", "month", "year", "relative", "half", "recent"))
+    if reading.earlier(p):       # in a follow-up that means before the last answer
+        return followup(rng, known)
     after["from"], after["to"] = start.isoformat(), end.isoformat()
     return rng.choice([f"and{p}", f"what about{p}", f"now{p}", f"same{p}", f"how about{p}", f"do that{p}"]), after, before
 
@@ -364,7 +535,7 @@ def outside(rng, known):
     return rng.choice([f"what was {own} {noun}{p}", f"{own} {noun}{p}", f"how is {name} performing{p}", f"{noun} for {name}{p}", f"how much did {name} sell{p}", f"tell me about {own} {noun}{p}", f"what is the {noun} of {name}{p}"]), {"outside": name}
 
 
-KINDS = {simple: 30, breakdown: 24, compare: 12, why: 10, followup: 14, documents: 7, outside: 5}
+KINDS = {simple: 22, breakdown: 17, compare: 10, why: 8, followup: 16, documents: 5, outside: 4, sellers: 10, names: 7, movement: 6, subject: 6}
 
 
 def untidy(rng, question, names):
@@ -382,13 +553,18 @@ def untidy(rng, question, names):
 
 
 class Overlap:
-    """Refuses a question that shares five words in a row with an evaluation question, once names, dates and numbers are masked."""
+    """Refuses a question that shares five words in a row with an evaluation question, once names, dates and numbers are masked.
+
+    The evaluation files about the real shop use thousands of product names, so
+    there a name is any word that is not an everyday one.
+    """
+    FILES = ("golden", "holdout", "planner_test", "planner_fresh", "retail_questions", "wide_open", "wide_locked")
 
     def __init__(self, names):
         self.names = sorted({n.lower() for n in names}, key=len, reverse=True)
         folder = config.HERE / "eval"
-        asked = [c.get("question") or c.get("q") for f in ("golden", "holdout", "planner_test") for c in json.loads((folder / f"{f}.json").read_text(encoding="utf-8"))]
-        masked = [self.mask(q) for q in asked]
+        asked = [q for f in self.FILES for c in json.loads((folder / f"{f}.json").read_text(encoding="utf-8")) for q in (c.get("question") or c.get("q"), c.get("after")) if isinstance(q, str)]
+        masked = [mask(q) for q in asked for mask in (self.mask, self.everyday)]
         self.whole, self.runs = {tuple(m) for m in masked}, {run for m in masked for run in self.grams(m)}
 
     def mask(self, text):
@@ -398,39 +574,59 @@ class Overlap:
         text = re.sub(r"\b(q[1-4]|\d+|" + "|".join(m.lower() for m in MONTHS) + r")\b", " # ", text)
         return re.sub(r"(# ?)+", "# ", " ".join(re.findall(r"[a-z]+|#", text))).split()
 
+    def everyday(self, text):
+        common = reading.ASKING | set("a an the was were is are vs versus against except excluding outside".split())
+        return re.sub(r"(# ?)+", "# ", " ".join(t if t in common else "#" for t in self.mask(text))).split()
+
     @staticmethod
     def grams(tokens, size=5):
         return {tuple(tokens[i:i + size]) for i in range(len(tokens) - size + 1)}
 
     def __call__(self, question):
-        tokens = self.mask(question)
-        return tuple(tokens) in self.whole or bool(self.grams(tokens) & self.runs)
+        return any(tokens in self.whole and tokens != ("#",) or self.grams(list(tokens)) & self.runs for tokens in (tuple(self.mask(question)), tuple(self.everyday(question))))
 
 
-def write(count, seed):
+def write(count, seed, keep=None):
     rng, rows, seen, dropped = random.Random(seed), [], set(), Counter()
     demo = known_demo(random.Random(0))
     overlap = Overlap(v for values in demo["values"].values() for v in values)
     while len(rows) < count:
-        known = known_demo(rng) if rng.random() < .5 else known_invented(rng)
+        known = rng.choice((known_demo, known_invented, known_shop))(rng)
         kind = rng.choices(list(KINDS), list(KINDS.values()))[0]
+        if small(known) and kind is documents:       # a shop with only sales has none
+            continue
         question, answer, *before = kind(rng, known)
-        question = untidy(rng, " ".join(question.split()), {v.lower() for values in known["values"].values() for v in values})
-        if overlap(question):
+        question = untidy(rng, " ".join(question.split()), {v.lower() for values in known["values"].values() for v in values} | {w for v in (known["values"]["product"] if small(known) else ()) for word in v.lower().split() for w in (word, plural(word))})
+        asked, question = question, planner.reword(question, known)       # as the service does before planning
+        if overlap(asked) or overlap(question):
             dropped["close to an evaluation question"] += 1
             continue
         if (question.lower(), compact.dump(before)) in seen:
             dropped["repeated"] += 1
             continue
         seen.add((question.lower(), compact.dump(before)))
-        compact.expand(answer, question, known)       # every training plan must be one the service accepts
+        if small(known):       # the prompt names the product the way the question does
+            for short in (answer, *before):
+                if "product" in short.get("where", {}):
+                    short["where"]["product"] = compact.listed(known["values"]["product"], question, "product", question, known) if short is answer else [short["where"]["product"][0]]
+                    if not short["where"]["product"]:
+                        dropped["product not found"] += 1
+                        break
+            else:
+                short = None
+            if short is not None:
+                continue
+        checked = {**answer, "where": {k: v for k, v in answer["where"].items() if k != "product" or not small(known)}} if "where" in answer else answer
+        compact.expand(checked, question, known)       # every training plan must be one the service accepts
+        if keep is not None:
+            keep.append((kind.__name__, question, known, answer, before[0] if before else None))
         rows.append({"kind": kind.__name__, "messages": compact.prompt(question, known, before[0] if before else None), "answer": compact.dump(answer)})
     return rows, dropped
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--train", type=int, default=4800)
+    parser.add_argument("--train", type=int, default=5400)
     parser.add_argument("--check", type=int, default=200)
     parser.add_argument("--seed", type=int, default=7)
     options = parser.parse_args()

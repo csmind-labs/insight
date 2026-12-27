@@ -74,11 +74,7 @@ def main():
 
 PRODUCT = re.compile(r"\d{5}|DCGS|PADS$|SP1002$")      # everything else is postage, fees, vouchers, tests and corrections
 COUNTRIES = {"EIRE": "Ireland", "RSA": "South Africa", "USA": "United States", "Unspecified": "Unknown country"}
-# How people say it, and how the data says it.
-WORDS = {"countries": "regions", "country": "region", "uk|u\\.k\\.|britain|great britain|england|british": "United Kingdom", "eire|irish": "Ireland", "usa|(?-i:US|U\\.S\\.)|america|american": "United States", "uae": "United Arab Emirates",
-         "german": "Germany", "french": "France", "dutch|holland": "Netherlands", "spanish": "Spain", "belgian": "Belgium", "swiss": "Switzerland", "australian": "Australia", "italian": "Italy", "swedish": "Sweden", "norwegian": "Norway",
-         "danish": "Denmark", "finnish": "Finland", "portuguese": "Portugal", "japanese": "Japan", "austrian": "Austria", "polish": "Poland", "greek": "Greece", "canadian": "Canada"}
-INFO = {"name": "Online Retail II", "currency": "£", "place": "country", "words": WORDS, "lacks": shop.NEEDS}
+INFO = {"name": "Online Retail II", "currency": "£", "place": "country", "home": "United Kingdom", "words": {}, "lacks": shop.NEEDS}
 
 
 def clean(lines):

@@ -9,12 +9,12 @@ import re
 from datetime import date, timedelta
 from difflib import SequenceMatcher
 
-from insight import semantic
-from insight.planner import FOLLOW_UP, METRIC_WORDS, Plan, PlanError, breakdown, mentions, period, strangers
+from insight import groups, reading, semantic, shop
+from insight.planner import CHANGE, FOLLOW_UP, METRIC_WORDS, Plan, PlanError, beside, breakdown, mentions, measured, period, strangers
 from insight.semantic import MetricQuery, add_months
 
 SYSTEM = "Turn the retail question into one JSON plan. Do not answer it."
-MATCHED = 6         # products listed in the prompt; every other list is short enough to give whole
+MATCHED = 6         # places or products listed in the prompt; every other list is short enough to give whole
 FULL = 24
 DRILLS = ("region", "category", "product", "store")
 
@@ -23,7 +23,10 @@ def words(text):
     return {w.removesuffix("s") for w in re.findall(r"[a-z0-9]{3,}", text.lower())}
 
 
-def listed(values, text):
+def listed(values, text, name="", question="", known=None):
+    if name == "product" and len(values) > reading.LONG_CATALOGUE:      # what the question calls it, because code finds the product
+        found, _ = reading.products(question, known, {**mentions(plain(question), known)}, True)
+        return [v.strip("*").upper() for v in found or ()]
     if len(values) <= FULL and sum(map(len, values)) < 260:
         return values
     asked = words(text)
@@ -31,24 +34,16 @@ def listed(values, text):
     return [v for score, v in scored[:MATCHED] if score]
 
 
-def closest(text, options):
-    """The products the question fits best, when the catalogue is too long for the model to have seen it whole."""
-    asked = {w for w in words(text)}
-    scored = [(len(asked & words(o)), len(asked & words(o)) / max(1, len(words(o))), o) for o in options]
-    best = max(s[:2] for s in scored)
-    return [o for *score, o in scored if tuple(score) == best and best[0]]
-
-
 def calendar(last):
     """The dates that relative phrases mean, worked out in code because small models are poor at it."""
-    quarter = date(last.year, (last.month - 1) // 3 * 3 + 1, 1)
-    spans = {"this month": (last.replace(day=1), last), "this quarter": (quarter, last), "last quarter": (add_months(quarter, -3), quarter - timedelta(days=1))}
+    quarter, month = date(last.year, (last.month - 1) // 3 * 3 + 1, 1), reading.latest_month(last)
+    spans = {"last month": (month, semantic.month_end(month)), "this month": (last.replace(day=1), last), "this quarter": (quarter, last), "last quarter": (add_months(quarter, -3), quarter - timedelta(days=1))}
     return "; ".join(f"{name} {a} to {b}" for name, (a, b) in spans.items())
 
 
 def prompt(question, known, previous=None):
     text = question + " " + json.dumps(previous or "")
-    lines = [f"{name}: {', '.join(found)}" for name, values in known["values"].items() if (found := listed(values, text))]
+    lines = [f"{name}: {', '.join(found)}" for name, values in known["values"].items() if (found := listed(values, text, name, question, known))]
     lines += [f"data: {known['first']} to {known['last']}", calendar(known["last"])]
     if previous:
         lines.append("previous: " + dump(previous))
@@ -76,23 +71,39 @@ def read(text):
 # --- checking the plan against the question ------------------------------
 
 FAMILIES = ({"region", "store"}, {"category", "supplier", "product"})
-NUMBERS = {w: n for n, w in enumerate("one two three four five six seven eight nine ten eleven twelve".split(), 1)}
-RECENT = rf"\b(?:last|past|previous) (\d{{1,2}}|{'|'.join(NUMBERS)}) months\b"
+# Headings a small model invents, and what they mean here.
+HEADINGS = {"seller": "product", "item": "product", "products": "product", "bestseller": "product", "line": "product", "country": "region", "countries": "region", "place": "region", "location": "region", "date": "day", "days": "day", "weeks": "week", "day_of_week": "weekday"}
+LOW = r"\b(low|lowest|least|bottom|worst|fewest|smallest|weak\w*|poor\w*|slow\w*|quiet\w*|struggling|bad\w*|under|less|behind|below|miss\w*|fall\w*|fell|drop\w*|declin\w*|los\w+|cheapest|hardly|barely|rarely|seldom|unpopular|flops?|not sell\w*|(?:isn|aren|doesn|don)'?t sell\w*)\b"
+REASON = r"\b(why|how come|reasons?|push\w*|led to|leading to|due to|result of|accounts? for|tank\w*|plung\w*|crash\w*|collaps\w*|soar\w*|shot up|caus\w+|expla\w+|dr[io]ve\w*|behind|wrong|going on|understand|badly|poor\w*|strong|climb\w*|surge\w*|dip\w*|slid\w*|swing\w*|slip\w*|moved|happen\w*)\b"
+LOWEST = ("lowest", "bottom", "weakest", "quietest", "slowest", "smallest", "fewest", "worst", "least")
+PARTS = {"month", "quarter", "week", "day", "weekday"}
+BETTER_LOW = {"return_rate", "returned_units", "refunds", "out_of_stock_rate", "discount_rate"}
 # Everyday words for the few values people rarely name exactly.
 MEANT = {"Online": "online|web|internet|app|site|digital", "Store": "store|shop|counter|person|physical", "Consumer": "consumer|shopper|regular|ordinary|everyday|retail",
          "Trade": "trade|business|wholesale|account", "Member": "member|loyal", "Changed mind": "mind", "Faulty": "fault|broke|defect|damag", "Wrong size": "size|sizing|fit", "Not as described": "describ|expected|mislead"}
 
 
-def plain(question):
-    return " ".join(question.lower().replace("?", " ").replace(",", " ").split())
+plain = reading.plain
+# Words that make a question complete without the one before it.
+OWN = r"\b(hott?est|slowest|number one|run out|brings?|most|least|best|top|busiest|quietest|biggest|smallest|our|we|did|doing|people|customers|compare|documents?|policy|trend|typical|total|overall|how (?:is|are|was|were|much|many)|why|who|what (?:is|are|was|were|sells?|sold))\b"
 
 
 def follows(question, known):
     """True when the question only makes sense with the turn before it."""
     text = plain(question)
-    if re.match(FOLLOW_UP + r"|^(ok|okay|then|do |show (me )?(that|it))\b", text) or len(text.split()) <= 9 and re.search(r"\b(it|that|them|those|these|instead|same)\b", text):
+    short = reading.undated(reading.spelled(text))      # "the same period last year" is a date, not a pronoun
+    size = len(text.split())
+    if re.match(FOLLOW_UP + r"|^(ok|okay|then|compared?( that| it)? (to|with)|versus|vs|against|is (that|it)|do (that|the same)|do .* instead|show (me )?(that|it)|narrow|limit (that|it))\b", text) and not (size > 6 and measured(text) and re.match(r"compar|against|versus|vs|same", text)):
         return True
-    return not any(re.search(p, text) for _, p in METRIC_WORDS) and bool(mentions(text, known) or breakdown(text) or period(text, known)[2])
+    if size <= 6 and re.match(r"(only |just )?the (best|top|bottom|first|lowest|worst) (\d+|[a-z]+)( please| only)?$|(best|top|bottom|first|lowest|worst) (\d+|[a-z]+)( please| only)$", text):
+        return True
+    if size <= 9 and re.search(r"\b(it|that|them|they|their|those|these|instead|same|only|ones?)\b|(?<!were )(?<!are )(?<!was )(?<!is )\bthere\b", short):
+        return True
+    if size <= 3 and re.match(r"(?:how (?:many|much)|in) ", text) and not mentions(text, known) and not period(text, known)[2]:       # "how many units"
+        return True
+    if measured(text) or re.search(OWN, text):
+        return False
+    return size <= 7 and bool(mentions(text, known) or breakdown(text) or period(text, known)[2]) or size <= 4
 
 
 def alike(a, b):
@@ -120,6 +131,10 @@ def filed(where, known):
     return result
 
 
+def low(text):
+    return bool(re.search(LOW, text)) or any(reading.near(w, LOWEST, .75) for w in text.split()) or bool(re.search(r"\bnot sel", text))
+
+
 def settle(short, question, known, previous=None, vocabulary=frozenset()):
     """The plan with names and dates made to agree with the question.
 
@@ -140,24 +155,38 @@ def settle(short, question, known, previous=None, vocabulary=frozenset()):
             return {"outside": names[0]}
     if short.get("documents"):
         return short
-    short = {**short, "where": filed(short.get("where") or {}, known)}
-    where, by = short["where"], short.get("by") or []
+    if not isinstance(short.get("where") or {}, dict) or not isinstance(short.get("by") or [], list):
+        raise PlanError("The breakdown or the filters have the wrong shape")
+    long = len(known["values"].get("product", ())) > reading.LONG_CATALOGUE
+    before = (previous or {}).get("where", {})
+    where = {HEADINGS.get(name, name): values for name, values in (short.get("where") or {}).items()}
+    if long:       # planner.grouped finds the product in the question
+        where = {k: v for k, v in where.items() if k in known["values"] and k != "product"}
+    short = {**short, "where": filed(where, known), "by": list(dict.fromkeys(HEADINGS.get(d, d) for d in short.get("by") or []))}
+    if previous:       # a follow-up keeps what it does not mention
+        if not measured(text) and not re.search(r"\b(ordered|profitable)\b", text):
+            short["metrics"] = previous["metrics"]
+        if not short["by"] and previous.get("by") and re.search(r"\b(only|just|top \w+|same|instead)\b", text):
+            short["by"] = previous["by"]
+    if re.search(METRIC_WORDS[0][1], text):       # "sales after refunds"
+        short["metrics"] = ["sales_after_refunds"]
+    if "average_order_value" in short.get("metrics", ()) and not any(reading.near(w, ("average",)) for w in text.split()) and not re.search(r"\bavg\b|\baov\b|basket|\bper \w+|value|size|spen[dt]|typical|worth", text) and not (previous and "average_order_value" in previous["metrics"]):
+        short["metrics"] = ["revenue"]       # "busiest month" is not about the size of each order
+    if short.get("why") and not re.search(CHANGE, text) and not re.search(REASON, text):
+        del short["why"]
+    times = [d for d in breakdown(text) if d in PARTS]
+    if times and not short.get("why") and set(short["by"]) & PARTS != set(times):       # "best day", "which month", "trend"
+        short["by"] = [d for d in short["by"] if d not in PARTS][:1] + times[:1]
+    if short.get("sort") == "asc" and short.get("compare", "none") == "none" and not low(text):
+        if re.search(r"\b(top|most|highest|biggest|largest)\b", text) or not set(short.get("metrics", ())) <= BETTER_LOW:
+            del short["sort"]
+    where, by = short["where"], short["by"]
     try:
         sources = MetricQuery(metrics=short["metrics"], start=short["from"], end=short["to"]).sources()
-    except (KeyError, ValueError) as exc:
+    except (KeyError, ValueError, TypeError) as exc:
         raise PlanError(f"Unusable plan: {str(exc)[:200]}") from exc
     allowed = set.intersection(*(set(semantic.DIMENSIONS[s]) for s in sources))
-    named, before = mentions(text, known), (previous or {}).get("where", {})
-    if len(known["values"].get("product", ())) > FULL and "product" not in named and "product" in where:
-        for value in where["product"]:
-            if value in before.get("product", ()):
-                continue
-            found = closest(text, known["values"]["product"])
-            if len(found) > 1:
-                return {"clarification": f"Which product do you mean: {', '.join(found[:4])}?"}
-            if not found:
-                raise PlanError("The question names no product")
-            where["product"] = [found[0] if v == value else v for v in where["product"]]
+    named = mentions(text, known)
     for name, values in named.items():
         if name not in allowed:
             label = semantic.metric(short["metrics"][0]).label
@@ -170,22 +199,27 @@ def settle(short, question, known, previous=None, vocabulary=frozenset()):
     if previous and not re.search(r"\b(all|every|whole|overall|total|everything|everywhere|company)\b", text):
         for name, values in before.items():        # a follow-up keeps what it does not change
             family = next((f for f in FAMILIES if name in f), {name})
-            if name in allowed and name not in where and name not in by and not family & set(named):
+            # "How many mugs", then "top 3 only": the products to rank are still mugs.
+            if name in allowed and name not in where and (name not in by or any(map(groups.is_group, values))) and not family & set(named):
                 where[name] = values
     for name, values in where.items():
         for value in values:
             if value not in before.get(name, ()) and value not in named.get(name, ()) and not said(value, text):
                 raise PlanError(f"The plan filters on {value}, which the question does not mention")
-    if re.search(r"\b(vs|versus|compare[ds]?|or|between|than|against)\b", text):       # "online or in store" asks for each, not the sum
+    several = {n for n, values in where.items() if len(values) > 1}
+    if several and not several & set(by) and re.search(r"\b(vs|versus|compare[ds]?|or|between|than|against)\b", reading.undated(reading.spelled(text))):       # "online or in store" asks for each, not the sum
         by = by + [n for n, values in where.items() if len(values) > 1 and n not in by][:2 - len(by)]
         short |= {"by": by} if by else {}
-    if previous and re.search(r"\b(previous|prior) (quarter|month|period)\b|\b(quarter|month|period) before\b", text) and not re.search(r"\b(vs|versus|compar\w+|than|against)\b", text):
-        start, end = semantic.comparison_window(date.fromisoformat(previous["from"]), date.fromisoformat(previous["to"]), "previous_period")
-        short |= {"from": start.isoformat(), "to": end.isoformat()}
-    if recent := re.search(RECENT, text):
-        months = int(NUMBERS.get(recent[1], recent[1]) if not recent[1].isdigit() else recent[1])
-        short |= {"from": add_months(known["last"].replace(day=1), 1 - max(1, months)).isoformat(), "to": known["last"].isoformat()}
-    return short
+    listing = [name for name, values in named.items() if len(values) > 2 or len(values) == 2 and not re.search(r"\b(and|plus|combined|together|total)\b", text)]
+    for name in listing:       # "Sweden Denmark Norway" asks for each
+        if name in allowed and name not in by and len(by) < 2:
+            by = by + [name]
+    if by:
+        short["by"] = by
+    short = reading.timing(short, question, known, previous)
+    if any(d in semantic.TIME for d in short["by"]):       # a line over time shows the change itself
+        short.pop("compare", None)
+    return {k: v for k, v in short.items() if v or k == "where"}
 
 
 # --- the plan the service runs -------------------------------------------
@@ -202,7 +236,7 @@ def expand(short, question, known):
         filters = {}
         for name, values in short.get("where", {}).items():
             options = {v.lower(): v for v in known["values"][name]}
-            filters[name] = [options[v.lower()] for v in values]
+            filters[name] = [v if groups.is_group(v) else options[v.lower()] for v in values]
         why, by = bool(short.get("why")), short.get("by", [])
         compare = short.get("compare", "previous_year" if why else "none")
         timed = any(d in semantic.TIME for d in by)
@@ -212,8 +246,10 @@ def expand(short, question, known):
         if why and not by:
             usable = set.intersection(*(set(semantic.DIMENSIONS[s]) for s in queries[0].sources()))
             fixed = {k for k, v in filters.items() if len(v) == 1}
-            drill = next((d for d in DRILLS if d in usable - fixed and not (d == "category" and "product" in fixed)), None)
+            drill = next((d for d in DRILLS if d in usable - fixed - set(shop.of(known)["lacks"]) and not (d == "category" and "product" in fixed)), None)
             queries += [MetricQuery(**common, dimensions=[drill], sort="largest_change", limit=8)] if drill else []
+        elif not why:
+            queries += beside(queries[0], short.get("also"))
         return Plan(metrics=queries, documents=[question] if why else [])
     except (KeyError, TypeError, AttributeError, ValueError) as exc:      # pydantic's ValidationError is a ValueError
         raise PlanError(f"Unusable plan: {type(exc).__name__}: {str(exc)[:200]}") from exc

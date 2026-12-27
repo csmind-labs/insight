@@ -12,6 +12,7 @@ from collections import Counter
 from datetime import date
 
 from insight import access, config, planner, semantic
+from insight.tuning import replies as replies_file
 from insight import compact
 from insight.tuning.examples import known_demo
 
@@ -140,7 +141,10 @@ def main():
     parser.add_argument("--adapter", nargs="?", const=str(ROOT / "adapter"))
     parser.add_argument("--explained", action="store_true", help="describe the plan format in the prompt")
     parser.add_argument("--name", required=True, help="the result is written to var/train/score-NAME.json")
+    parser.add_argument("--fresh", action="store_true", help="ask the model again, to measure speed")
     options = parser.parse_args()
+    if options.service and not options.fresh:
+        replies_file.remember()
     known = known_demo(Fixed)
     cases = json.loads((config.HERE / "eval" / f"{options.test}.json").read_text(encoding="utf-8"))
     planned = rules(cases, known) if options.rules else cpu(cases, known) if options.cpu else service(cases, known) if options.service else model(cases, known, options.adapter, options.explained)

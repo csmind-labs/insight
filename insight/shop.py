@@ -16,6 +16,17 @@ DEMO = {"name": "Harbour & Pine", "currency": "$", "place": "region", "lacks": {
 NEEDS = {"gross_profit": "what products cost you", "gross_margin": "what products cost you", "discount_rate": "discounts", "out_of_stock_rate": "stock levels",
          "revenue_target": "sales targets", "target_attainment": "sales targets", "return_rate": "which sale each return belongs to",
          "category": "product categories", "store": "separate stores", "supplier": "suppliers", "channel": "where each sale was made", "segment": "customer types", "return_reason": "reasons for returns"}
+# How people ask for those things. A question that does is told so, whatever the planner made of it.
+NAMED = {"gross_profit": r"profits?|profitab\w+|margins?|mark-?ups?", "discount_rate": r"discount(?:s|ed|ing)?|markdowns?", "out_of_stock_rate": r"stock|inventory|sold out|restock\w*", "revenue_target": r"targets?|budgets?|goals?|quotas?",
+         "category": r"categor(?:y|ies)|departments?", "store": r"branch(?:es)?|stores?", "supplier": r"suppliers?|vendors?|wholesalers?", "segment": r"customer (?:types?|groups?|segments?)",
+         "return_reason": r"reasons? .{0,40}(?:return|sent back|refund)\w*|return reasons?|why (?:do|did|are|were) .{0,40}(?:return|sen[dt]|bring|brought|refund)\w*"}
+# "French sales", "the Germans". Used when a shop's places are countries.
+PEOPLE = {"Australia": "australians?|aussies?", "Austria": "austrians?", "Belgium": "belgians?", "Brazil": "brazilians?", "Canada": "canadians?", "Cyprus": "cypriots?", "Czech Republic": "czechs?", "Denmark": "danish|danes?",
+          "Finland": "finnish|finns?", "France": "french", "Germany": "germans?", "Greece": "greeks?", "Iceland": "icelandic", "India": "indians?", "Ireland": "irish|eire", "Israel": "israelis?", "Italy": "italians?", "Japan": "japanese",
+          "Lebanon": "lebanese", "Lithuania": "lithuanians?", "Netherlands": "dutch|holland", "New Zealand": "new zealanders?|kiwis?", "Nigeria": "nigerians?", "Norway": "norwegians?", "Poland": "(?-i:Polish|Poles?)", "Portugal": "portuguese",
+          "South Africa": "south africans?", "Spain": "spanish|spaniards?", "Sweden": "swedish|swedes?", "Switzerland": "swiss", "Thailand": "thais?", "United Arab Emirates": "uae|emirates",
+          "United Kingdom": "uk|u\\.k\\.|great britain|britain|british|brits?|england|english", "United States": "usa|(?-i:US|U\\.S\\.)|the states|america|americans?"}
+ABROAD = r"overseas|abroad|foreign|international|internationally|exports?|exported|non-uk"
 FACTS = """
 DROP TABLE mart_sales; DROP TABLE mart_returns;
 CREATE TABLE mart_sales AS SELECT date, substr(date,1,7) AS month, substr(date,1,4)||'-Q'||((CAST(substr(date,6,2) AS INT)+2)/3) AS quarter, place AS region, '' AS store,

@@ -7,11 +7,11 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from insight import access, api, compact, graph, ingest, local, planner, semantic, shop, snapshot, writer
+from insight import access, api, compact, graph, groups, ingest, local, planner, reading, semantic, shop, snapshot, writer
 from insight.tests import support
 from insight.tuning import retail
 
-INFO = {"name": "Corner Shop", "currency": "£", "place": "country", "lacks": shop.NEEDS, "words": retail.WORDS}
+INFO = {"name": "Corner Shop", "currency": "£", "place": "country", "lacks": shop.NEEDS, "words": {}, "home": "United Kingdom"}
 LINES = [("sale", "1", "2025-04-02", "RED MUG", 10, 2.0, "United Kingdom"), ("sale", "1", "2025-04-02", "BLUE MUG", 1, 5.0, "United Kingdom"), ("sale", "2", "2025-05-03", "RED MUG", 4, 2.0, "France"),
          ("sale", "3", "2025-06-09", "TEA TOWEL", 3, 4.0, "Ireland"), ("return", "C1", "2025-06-10", "RED MUG", 2, 2.0, "United Kingdom")]
 
@@ -47,7 +47,11 @@ class Shop(unittest.TestCase):
         self.assertIn("can't leave out single products", self.ask("revenue in Q2 2025 excluding red mug")["answer"])
 
     def test_us_is_a_country_only_in_capitals(self):
-        known = {"shop": INFO}
+        known = {"shop": INFO, "values": {"region": ["United States", "France", "Germany"]}}
+        self.assertEqual(planner.reword("what do the French and germans buy", known), "what do the France and Germany buy")
+        emirates = {"shop": INFO, "values": {"region": ["United Arab Emirates"]}}
+        self.assertEqual(planner.reword("UAE and United Arab Emirates sales", emirates), "United Arab Emirates and United Arab Emirates sales")
+        self.assertEqual(planner.reword("sales overseas in May", known), "sales outside United Kingdom in May")
         self.assertEqual(planner.reword("who buys the most from us?", known), "who buys the most from us?")
         self.assertEqual(planner.reword("US and U.S. sales, usa sales", known), "United States and United States sales, United States sales")
 
@@ -71,7 +75,7 @@ class Shop(unittest.TestCase):
             plan = self.plan("revenue")
             note = planner.dates(plan, question, self.known)
             self.assertEqual((plan.metrics[0].start, plan.metrics[0].end) == (first, last), wide, question)
-            self.assertIn("all the data" if wide else "latest full quarter", note)
+            self.assertEqual(note, {"sales in Nov": "", "how are sales lately": "You gave no dates, so this uses the latest full quarter."}.get(question, "You gave no dates, so this covers all the data."))
         plan = self.plan("revenue", compare="previous_period")
         self.assertIn("latest full quarter", planner.dates(plan, "why did sales drop", self.known))
         history = [{"plan": {"metrics": [{"start": "2025-04-02", "end": "2025-04-30"}]}}]
@@ -82,8 +86,14 @@ class Shop(unittest.TestCase):
     def test_how_many_is_never_answered_with_money(self):
         for question, count in (("how many Jumbo Bag Red Retrospot did we sell in Q1 2025", "units"), ("how many orders in Q1", "orders"), ("how many mugs were refunded", "returned_units"), ("how many pounds did we make", "revenue"), ("how much did we sell", "revenue")):
             self.assertEqual(planner.counted(self.plan("revenue"), question).metrics[0].metrics, [count], question)
+        self.assertIn("share of the total", planner.counted(self.plan("revenue"), "what share of sales is France").clarification)
         for question in ("how many customers bought from us", "how many different products did we sell"):
             self.assertIn("can't count that", planner.counted(self.plan("revenue"), question).clarification)
+
+    def test_new_ways_to_split_and_a_new_measure(self):
+        self.assertIn("Revenue", self.ask("revenue by day of the week in Q2 2025")["answer"])
+        self.assertIn("day", self.ask("best day of sales in Q2 2025")["evidence"][0]["data"]["dimensions"])
+        self.assertIn("Sales after refunds", self.ask("sales after refunds in Q2 2025")["answer"])
 
     def test_what_the_shop_never_recorded_is_said_plainly(self):
         for question, thing in (("profit in Q2 2025", "what products cost you"), ("out of stock rate in Q2 2025", "stock levels"), ("did we hit target in Q2 2025", "sales targets"), ("revenue by category in Q2 2025", "product categories")):
@@ -133,30 +143,84 @@ class Shop(unittest.TestCase):
 
 
 class LongCatalogue(unittest.TestCase):
-    KNOWN = {"shop": INFO, "values": {"region": ["France"], "product": ["REGENCY CAKESTAND 3 TIER", "PARTY BUNTING", "VINTAGE PARTY BUNTING", "WHITE HANGING HEART T-LIGHT HOLDER", *(f"PLAIN ITEM {n}" for n in range(40))]},
+    KNOWN = {"shop": INFO, "values": {"region": ["France"], "product": ["REGENCY CAKESTAND 3 TIER", "RETRO CAKESTAND", "PARTY BUNTING", "VINTAGE PARTY BUNTING", "WHITE HANGING HEART T-LIGHT HOLDER", *(f"PLAIN ITEM {n}" for n in range(110))]},
              "first": semantic.date(2025, 1, 1), "last": semantic.date(2025, 12, 31)}
 
-    def product(self, question, planned):
-        return compact.settle({"metrics": ["units"], "where": {"product": [planned]}, "from": "2025-01-01", "to": "2025-12-31"}, question, self.KNOWN)
+    def find(self, question, ranking=False, known=None):
+        return reading.products(question, known or self.KNOWN, {}, ranking)
 
     def test_the_product_that_fits_best_is_used(self):
-        self.assertEqual(self.product("regency cakestand units", "PARTY BUNTING")["where"], {"product": ["REGENCY CAKESTAND 3 TIER"]})
-        self.assertEqual(self.product("white hanging heart t-light holders sold", "WHITE HANGING HEART T-LIGHTHOLDER")["where"], {"product": ["WHITE HANGING HEART T-LIGHT HOLDER"]})
-        self.assertEqual(self.product("vintage party buntings", "PARTY BUNTING")["where"], {"product": ["VINTAGE PARTY BUNTING"]})
+        for question, name in (("regency cakestand units", "REGENCY CAKESTAND 3 TIER"), ("white hanging heart t-light holders sold", "WHITE HANGING HEART T-LIGHT HOLDER"), ("vintage party buntings", "VINTAGE PARTY BUNTING"), ("party bunting sales", "PARTY BUNTING")):
+            self.assertEqual(self.find(question), ([name], None), question)
 
-    def test_a_product_word_is_never_dropped(self):
-        known = {**self.KNOWN, "values": {"region": ["Germany"], "product": ["RED RETRO MUG", "BLUE SPOT MUG", "TEA TOWEL BREAK TIME", *(f"PLAIN ITEM {n}" for n in range(100))]}}
+    KITCHEN = {**KNOWN, "values": {"region": ["Germany"], "product": ["RED RETRO MUG", "BLUE SPOT MUG", "GREEN MUG", "OWL MUG", "TEA TOWEL BREAK TIME", *(f"PLAIN ITEM {n}" for n in range(110))]}}
 
-        def check(question, **filters):
-            return planner.overlooked(planner.Plan(metrics=[{"metrics": ["units"], "start": "2025-01-01", "end": "2025-03-31", "filters": filters}]), question, known).clarification
-        self.assertIn('2 products have "mugs" in the name', check("how many mugs did Germany buy"))
-        self.assertIn("TEA TOWEL", check("how many towels did we sell"))
-        self.assertIsNone(check("break that down by country"))
-        self.assertIsNone(check("how many items did Germany buy"))
-        self.assertIsNone(check("how many blue spot mugs did we sell", product=["BLUE SPOT MUG"]))
+    def test_a_word_for_several_products_becomes_a_group(self):
+        self.assertEqual(self.find("how many mugs did Germany buy", known=self.KITCHEN), (["*mugs*"], None))
+        self.assertEqual(self.find("how many towels did we sell", known=self.KITCHEN), (["TEA TOWEL BREAK TIME"], None))
+        for question in ("break that down by country", "how many items did Germany buy", "best sellers in June 2025", "sales last month"):
+            self.assertEqual(self.find(question, known=self.KITCHEN), (None, None), question)
 
-    def test_it_asks_when_several_fit(self):
-        self.assertIn("Which product", self.product("plain item sales", "PLAIN ITEM 3")["clarification"])
+    def test_a_product_that_does_not_exist_is_said(self):
+        self.assertIn('No product has "red towel"', self.find("sales of red towel mug", known=self.KITCHEN)[1].replace("towel mug", "towel"))
+
+    def test_a_season_is_not_a_product(self):
+        self.assertIn("Do you mean a time", self.find("top sellers for xmas 2025")[1] or "")
+
+    def test_top_three_only_keeps_the_group(self):
+        before = {"metrics": ["units"], "where": {"product": ["*mugs*"]}, "from": "2025-01-01", "to": "2025-12-31"}
+        short = compact.settle({"metrics": ["units"], "by": ["product"], "from": "2025-07-01", "to": "2025-09-30", "top": 3}, "top 3 only", self.KITCHEN, before)
+        self.assertEqual((short["where"], short["by"], short["top"], short["from"]), ({"product": ["*mugs*"]}, ["product"], 3, "2025-01-01"))
+
+    def test_an_explanation_is_given_only_when_asked_for(self):
+        short = {"metrics": ["revenue"], "from": "2025-05-01", "to": "2025-05-31", "why": True}
+        self.assertNotIn("why", compact.settle(dict(short), "sales in may 2025", self.KITCHEN))
+        self.assertTrue(compact.settle(dict(short), "why did sales drop in may 2025", self.KITCHEN)["why"])
+
+    def test_amounts_below_nothing_read_well(self):
+        self.assertTrue(writer.show(-204, "currency").startswith("-"))
+        self.assertNotIn("%", writer.change({"revenue": 8460, "revenue_previous": -204}, "revenue"))
+
+    def test_a_word_the_data_cannot_explain_is_named(self):
+        self.assertEqual(reading.unknown("how much did our staff sell", self.KITCHEN, {}), "staff")
+        for question in ("how much did we sell in Germany", "wich products sel best", "how many mugs went back"):
+            self.assertIsNone(reading.unknown(question, self.KITCHEN, {}), question)
+
+
+class Groups(unittest.TestCase):
+    def test_words_side_by_side_come_first(self):
+        names = ("LUNCH BAG RED", "JUMBO BAG LUNCH SCENE", "LUNCH BAG OWL", "GLASS BOXES")
+        self.assertEqual(groups.matching("*lunch bags*", names), ["LUNCH BAG RED", "LUNCH BAG OWL"])
+        self.assertEqual(groups.matching("*box*", names), ["GLASS BOXES"])
+        self.assertEqual(groups.matching("*teapot*", names), [])
+
+
+class Dates(unittest.TestCase):
+    KNOWN = {"first": semantic.date(2009, 12, 1), "last": semantic.date(2011, 12, 9)}
+
+    def test_each_way_of_writing_a_period(self):
+        for question, expected in {
+            "sales last month": ["2011-11-01 2011-11-30"], "this month": ["2011-12-01 2011-12-09"], "sales on 5 December 2011": ["2011-12-05 2011-12-05"],
+            "from 3 to 9 june 2011": ["2011-06-03 2011-06-09"], "week starting 14 November 2011": ["2011-11-14 2011-11-20"], "revnue in agust 2011": ["2011-08-01 2011-08-31"],
+            "since march": ["2011-03-01 2011-12-09"], "2011-Q2": ["2011-04-01 2011-06-30"], "september 2011 compared to august": ["2011-09-01 2011-09-30", "2011-08-01 2011-08-31"],
+            "may we see sales": [], "31 june 2011": [], "first half of 2011": ["2011-01-01 2011-06-30"], "july to september 2010": ["2010-07-01 2010-09-30"],
+        }.items():
+            with self.subTest(question):
+                self.assertEqual([f"{a} {b}" for a, b in reading.periods(question, self.KNOWN)[0]], expected)
+
+    def timing(self, question, previous=None):
+        short = reading.timing({"from": "2011-07-01", "to": "2011-09-30"}, question, self.KNOWN, previous)
+        return short["from"], short["to"], short.get("compare") or short.get("also")
+
+    def test_two_periods_are_compared(self):
+        self.assertEqual(self.timing("october vs november 2011"), ("2011-11-01", "2011-11-30", "previous_period"))
+        self.assertEqual(self.timing("june 2011 against june 2010"), ("2011-06-01", "2011-06-30", "previous_year"))
+        self.assertEqual(self.timing("march 2011 or august 2011"), ("2011-08-01", "2011-08-31", ["2011-03-01", "2011-03-31"]))
+
+    def test_a_follow_up_counts_from_the_last_answer(self):
+        before = {"from": "2011-09-01", "to": "2011-09-30"}
+        self.assertEqual(self.timing("and the month before", before), ("2011-08-01", "2011-08-31", None))
+        self.assertEqual(self.timing("only france", before)[:2], ("2011-09-01", "2011-09-30"))
 
 
 class Cleaning(unittest.TestCase):

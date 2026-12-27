@@ -11,7 +11,7 @@ from datetime import date, timedelta
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from insight import access, semantic, shop
+from insight import access, groups, reading, semantic, shop
 from insight.semantic import MetricQuery, add_months, month_end
 
 
@@ -63,9 +63,18 @@ FULL_LIST = 60
 
 
 def reword(question, known):
-    """The question in the words this shop's data uses, such as "UK" for "United Kingdom"."""
-    for pattern, word in shop.of(known)["words"].items():
-        question = re.sub(rf"(?<!\w)(?:{pattern})(?!\w)", word, question, flags=re.I)
+    """The question in the words this shop's data uses, such as "United Kingdom" for "UK"."""
+    whose = shop.of(known)
+    pairs = list(whose["words"].items())
+    if whose["place"] == "country":
+        named = " ".join(v for v in known["values"].get("product", ()) if len(v) > 5 and v.lower() in question.lower()).lower()
+        pairs += [("countries", "regions"), ("country", "region")]
+        pairs += [(words, place) for place, words in shop.PEOPLE.items() if place in known["values"].get("region", ()) and not re.search(rf"\b(?:{words})\b", named, re.I)]
+        if whose.get("home"):
+            pairs += [(rf"(?:from |to |in |for )?(?:{shop.ABROAD})", f"outside {whose['home']}")]
+    for pattern, word in pairs:
+        # "United Arab Emirates" is already in the data's words, so its "Emirates" is left alone.
+        question = re.sub(rf"(?<!\w)(?P<already>{re.escape(word)})(?!\w)|(?<!\w)(?:{pattern})(?!\w)", lambda m: m[0] if m["already"] else word, question, flags=re.I)
     return question
 
 
@@ -103,14 +112,35 @@ def without(plan, left_out, known):
     return plan
 
 
-def limits(plan, known):
+def lacking(name, known):
+    lacks = shop.of(known)["lacks"]
+    able = [semantic.metric(n).label.lower() for n in semantic.NAMES if n not in lacks]
+    return Plan(clarification=f"{shop.of(known)['name']}'s data does not include {lacks[name]}, so I can't answer that. I can answer about {', '.join(able[:-1])} and {able[-1]}.")
+
+
+def missing(question, known):
+    """What the question asks for that the shop never recorded, or None."""
+    text = question.lower()
+    for value in known["values"].get("product", ()):       # a product may be called "stock cube"
+        if len(value) > 5 and value.lower() in text:
+            text = text.replace(value.lower(), " ")
+    return next((name for name, words in shop.NAMED.items() if name in shop.of(known)["lacks"] and re.search(rf"\b(?:{words})\b", text)), None)
+
+
+INSTEAD = {"store": "region", "category": "product", "supplier": "product"}
+
+
+def limits(plan, known, question=""):
     """The plan, or a plain "your data does not include that" when the shop never recorded it."""
     lacks = shop.of(known)["lacks"]
+    if question and lacks and not missing(question, known):       # the planner's idea, not the question's
+        for query in plan.metrics:
+            query.metrics = list(dict.fromkeys("revenue" if n in lacks else n for n in query.metrics))
+            query.dimensions = list(dict.fromkeys(INSTEAD.get(d, d) if d in lacks else d for d in query.dimensions))
     for query in plan.metrics:
         for name in (*query.metrics, *query.dimensions, *query.filters):
             if name in lacks:
-                able = [semantic.metric(n).label.lower() for n in semantic.NAMES if n not in lacks]
-                return Plan(clarification=f"{shop.of(known)['name']}'s data does not include {lacks[name]}, so I can't answer that. I can answer about {', '.join(able[:-1])} and {able[-1]}.")
+                return lacking(name, known)
     return plan
 
 
@@ -151,6 +181,15 @@ def parse(text):
         raise PlanError("The reply was not one JSON object") from exc
 
 
+MEASURES = ("revenue sales turnover takings income units orders transactions purchases average basket discount markdown profit margin earnings returned returns refund refunded refunds percentage share stock stockouts target budget "
+            "sellers selling bestsellers favourites popular movers buying bought spend spent earners").split()
+
+
+def measured(text):
+    """True when the question says what to measure, allowing for typing slips."""
+    return any(re.search(p, text) for _, p in METRIC_WORDS) or any(reading.near(w, MEASURES, .82) for w in re.findall(r"[a-z]+", text)) or bool(re.search(r"\b(?:buys?|(?:go|went) for|like to|favour\w*)\b", text))
+
+
 def usable(plan, known):
     if plan.outside:
         ours = {shop.of(known)["name"].lower()} | {v.lower() for values in known["values"].values() for v in values}
@@ -172,6 +211,7 @@ def usable(plan, known):
 MONTHS = {name: n for n, name in enumerate(("january february march april may june july august september october november december").split(), 1)}
 MONTH = "(" + "|".join(MONTHS) + ")"
 METRIC_WORDS = [
+    ("sales_after_refunds", r"(after|less|minus|net of|without|excluding|taking off) (the |any |all )?(refunds?|returns?)\b"),
     ("target_attainment", r"target attainment|(against|versus|vs|to|hit|miss|missed|meet|met|below|above|behind) (the |their |its |our )?(target|plan|budget)|attainment"),
     ("gross_margin", r"margin"), ("gross_profit", r"profit"),
     ("return_rate", r"return(s)? rate|rate of returns?|returned most|most returned|sent back"),
@@ -182,10 +222,11 @@ METRIC_WORDS = [
     ("discount_rate", r"discount(ing)?( rate| level)?\b"),
     ("orders", r"(how many|number of|count of) (completed )?orders|order (count|volume)|\borders\b"),
     ("units", r"units|how many .{0,80}(sold|sell)|volumes?\b|best[- ]selling|sold most"),
-    ("revenue", r"revenue|sales\b|turnover|takings|\bsell(ing)?\b|\bsold\b|perform(ed|ance|ing)?|trading"),
+    ("revenue", r"revenue|sales\b|turnover|takings|\bsell(ing)?\b|\bsold\b|perform(ed|ance|ing)?|trading|how much .{0,60}\b(buy|spend|spent|make|made|take|took)\b"),
 ]
 DIMENSION_WORDS = {"region": "regions?", "category": "categor(?:y|ies)", "store": "stores?", "product": "products?|items?", "supplier": "suppliers?|brands?",
-                   "channel": "channels?", "segment": "segments?|customer types?", "return_reason": "reasons?", "month": "months?|monthly", "quarter": "quarters?|quarterly"}
+                   "channel": "channels?", "segment": "segments?|customer types?", "return_reason": "reasons?", "month": "months?|monthly", "quarter": "quarters?|quarterly",
+                   "week": "weeks?|weekly", "day": "days?|daily", "weekday": "days? of the week|weekdays?"}
 CHANGE = r"\bwhy\b|\b(fall|fell|drop(ped)?|declin\w+|decreas\w+|increas\w+|ris(e|en|ing)|rose|jump(ed)?|gr[eo]w\w*|chang\w+|slump\w*|spik\w+|worse|weak\w*|down|up)\b|what happened|\b(affect|impact|effect)\w*|compar\w+|\bversus\b|\bvs\b|year[- ]on[- ]year|\byoy\b"
 DOCUMENTS = (r"\bwhy\b|polic(y|ies)|cause[ds]?|reasons? (for|behind)|explain|what happened|agreement|contract|service credit|recommend\w*|investigat\w+|"
              r"review\b|report(s|ed)?\b|\brules?\b|allowed|approv\w+|points|how long|window|\bplan(s|ned)? to|action|warranty|guarantee|retention|freight|refurbish\w*|affect\w*|impact\w*|promotion|\bapp\b")
@@ -193,54 +234,22 @@ FOLLOW_UP = r"^(and|what about|how about|same|now|break (that|it)|split (that|it
 
 
 def period(text, known):
-    """(start, end, found) for the first time expression in the text."""
-    last = known["last"]
-    quarters = [(int(y), int(q)) for q, y in re.findall(r"\bq([1-4])[ -]?(20\d\d)", text)]
-    quarters += [(int(y), int(q)) for y, q in re.findall(r"(20\d\d)[ -]?q([1-4])", text)]
-    if quarters:
-        start = date(quarters[0][0], quarters[0][1] * 3 - 2, 1)
-        final = date(max(quarters)[0], max(quarters)[1] * 3, 1)
-        return min(start, date(min(quarters)[0], min(quarters)[1] * 3 - 2, 1)), month_end(final), True
-    named = re.findall(rf"\b{MONTH}(?: (20\d\d))?", text)
-    named = [(m, y) for m, y in named if m != "may" or y or re.search(r"\b(in|since|from|during|to) may\b", text)]
-    if named:
-        trailing = named[-1][1]
-        days = []
-        for name, year in named:
-            year = int(year or trailing or (last.year if MONTHS[name] <= last.month else last.year - 1))
-            days.append(date(year, MONTHS[name], 1))
-        if re.search(rf"since {MONTH}", text):
-            return days[0], last, True
-        return min(days), month_end(max(days)), True
-    this_quarter = date(last.year, (last.month - 1) // 3 * 3 + 1, 1)
-    if re.search(r"last quarter|previous quarter|latest (full )?quarter", text):
-        return add_months(this_quarter, -3), this_quarter - timedelta(days=1), True
-    if "this quarter" in text:
-        return this_quarter, last, True
-    if re.search(r"last month|latest month|this month", text):
-        return last.replace(day=1), last, True
-    recent = re.search(r"(?:last|past) (\d{1,2}) (month|quarter)s", text)
-    if recent:
-        months = int(recent[1]) * (3 if recent[2] == "quarter" else 1)
-        return add_months(last.replace(day=1), 1 - months), last, True
-    if re.search(r"this year|year to date|\bytd\b|so far", text):
-        return date(last.year, 1, 1), last, True
-    year = re.search(r"\b(20\d\d)\b", text)
-    if year or re.search(r"\blast year\b(?! .*compar)", text) and not re.search(r"(than|with|to|vs|versus|from|on) (the same \w+ )?last year", text):
-        year = int(year[1]) if year else last.year - 1
-        return date(year, 1, 1), date(year, 12, 31), True
+    """(start, end, found) covering every date in the text, or the latest full quarter when there is none."""
+    found, _ = reading.periods(text, known)
+    if found:
+        return min(f[0] for f in found), max(f[1] for f in found), True
+    this_quarter = date(known["last"].year, (known["last"].month - 1) // 3 * 3 + 1, 1)
     return add_months(this_quarter, -3), this_quarter - timedelta(days=1), False
 
 
-GROUPING = r"\b(?:by|per|each|every) (?:day|week|month|quarter|year)\b|\b(?:daily|weekly|monthly|quarterly|yearly)\b"
-DATED = (r"20\d\d|\b\d{1,2}[/.-]\d{1,2}\b|\bq[1-4]\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|"
-         r"\b(?:years?|quarters?|months?|weeks?|weekends?|days?|today|yesterday|recent(?:ly)?|latest|lately|now|currently?|last|past|since|ago|summer|autumn|winter|spring|christmas|easter)\b")
+# Dates in words the reader does not turn into days, so the planner's own reading stands.
+DATED = r"\b(?:recent(?:ly)?|latest|lately|nowadays|currently?|ago|summer|autumn|winter|spring|christmas|xmas|easter|weekends?|\d{1,2}(?:st|nd|rd|th))\b"
 
 
 def dates(plan, question, known, history=()):
     """What was assumed when the question gave no dates, after widening the plan to all the data where that makes sense."""
-    text = question.lower()
-    if not plan.metrics or period(text, known)[2]:
+    text, (found, compare) = question.lower(), reading.periods(question, known)
+    if not plan.metrics or found or history and reading.earlier(question):
         return ""
     before = next((t["plan"]["metrics"][0] for t in reversed(history) if t.get("plan", {}).get("metrics")), None)
     if before and all((str(q.start), str(q.end)) == (str(before["start"]), str(before["end"])) for q in plan.metrics):
@@ -248,50 +257,48 @@ def dates(plan, question, known, history=()):
     for value in sorted((v.lower() for q in plan.metrics for values in q.filters.values() for v in values), key=len, reverse=True):
         text = text.replace(value, " ")          # a product called "Christmas lights" is not a date
     whole = all(q.compare == "none" and set(q.sources()) <= {"sales", "returns"} for q in plan.metrics)
-    if whole and not re.search(DATED, re.sub(GROUPING, " ", text)):
+    if whole and not re.search(DATED, text):
         for query in plan.metrics:
             query.start, query.end = known["first"], known["last"]
         return "You gave no dates, so this covers all the data."
+    if compare == "previous_year" and all(q.start == date(known["last"].year, 1, 1) and q.end == known["last"] for q in plan.metrics):
+        return "This compares this year so far with the same dates last year."
     usual = period("", known)[:2]
     return "You gave no dates, so this uses the latest full quarter." if all((q.start, q.end) == usual for q in plan.metrics) else ""
 
 
-# Words that also turn up in product names but ask nothing about a product.
-ASKING = set("""a all and any are as at back best better big biggest bottom box bring brought buy by can card compare count customer date day did do down each every first for from get give good goods
-got had has have high highest home house how in is it item items know large largest last least less let light like line list little long look love low lowest made make many me money month more most much
-my new no not number of off on one only or order our out over part party pay people per piece place please price product quarter rank returned sale sales same save sell selling shop show since size small smallest
-so sold some split start stock store tell than that the their them then there these they thing things this those time times to today top total trade travel trend under unit up us use value via want was we week well were what when
-where which who why will with work world worst worth year you your gift gifts online office paper buyer set sets pack packs colour colours seller sellers half end between across during vs versus against amount average change rise fall drop
-bought buys spend spent cost profit margin target returns return refund refunded refunds revenue turnover takings country countries region category supplier channel two three four five six seven eight nine ten
-its making hand sign print basket point phone shelves empty shoppers details report about please tell find see many much few""".split())
-LONG_CATALOGUE = 100         # a shorter one is shown to the planner whole
+SELLERS = (r"\b(?:best|top|hot|hottest|biggest|worst|slowest|most popular|favourite)[- ]?(?:\w+ )?(?:sellers?|selling|bestsellers?)\b|\bbest-?sellers?\b|\b(?:sells?|sold|selling) (?:the )?(?:best|most|well|worst|least)\b|"
+           r"\bwhat (?:are|do|did|were|is) (?!we\b).{2,40}\b(?:buy|buying|ordering|order)\b|\bwhich (?:products?|items?)\b")
 
 
-def plain_word(word):
-    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
-
-
-def overlooked(plan, question, known):
-    """The plan, or a question back when it ignores a product word such as "mugs" and would count everything instead."""
-    products = known["values"].get("product", ())
-    if len(products) <= LONG_CATALOGUE or not plan.metrics or any("product" in q.filters for q in plan.metrics):
+def grouped(plan, question, known):
+    """The plan with its products read from the question, when the catalogue is too long for the planner to have seen it."""
+    if not plan.metrics:
         return plan
-    text = question.lower()
-    for name, values in known["values"].items():
-        if name != "product":
-            for value in values:
-                text = text.replace(value.lower(), " ") if value else text
-    ignored = ASKING | {plain_word(w) for w in ASKING}
-    asked = [w for w in re.findall(r"[a-z]{3,}", re.sub(DATED, " ", text)) if w not in ignored and plain_word(w) not in ignored]
-    if not asked:
-        return plan
-    split = [(p, {plain_word(w) for w in re.findall(r"[a-z]{3,}", p.lower())}) for p in products]
-    for word in asked:
-        found = [p for p, words in split if plain_word(word) in words]
-        if len(found) > 1 or found and re.search(rf"\b(?:how many|of|for|on|sell|sold|buy|bought) (?:the |our |any )?(?:\w+ )?{word}\b", text):
-            also = {plain_word(w) for w in asked}
-            found.sort(key=lambda p: (-len(also & dict(split)[p]), len(p)))
-            return Plan(clarification=f'{len(found)} product{"s have" if len(found) > 1 else " has"} "{word}" in the name, and I can\'t add up a group of products yet. Which one do you mean, such as {" or ".join(found[:3])}?'[:300])
+    text, first = reading.plain(question), plan.metrics[0]
+    products = set.intersection(*({"product"} & set(semantic.DIMENSIONS[s]) for q in plan.metrics for s in q.sources()))
+    asked = breakdown(text)
+    if not shop.of(known)["sample"] and re.match(r"(?:and )?where\b", text) and not set(first.dimensions) & set(asked):
+        for query in plan.metrics:
+            query.dimensions = ["region"]
+    elif products and not set(first.dimensions) & {"product", *asked} and re.search(SELLERS, text) and not re.search(r"\bhow (?:much|many)\b|\bin total\b|\bpounds\b|\bdollars\b", text):
+        for query in plan.metrics:
+            query.dimensions = ["product"]
+    named = {**first.filters, "product": mentions(text, known).get("product", [])}
+    ranking = "product" in first.dimensions or bool(re.search(r"\bwhich\b", text)) and not first.dimensions
+    values, back = reading.products(question, known, named, ranking)
+    if back:
+        return Plan(clarification=back[:300])
+    if values and not products:
+        return Plan(clarification=f"{semantic.metric(first.metrics[0]).label} is not recorded by product, so I can't show it for that.")
+    if values and groups.is_group(values[0]) and first.dimensions == ["product"] and "product" not in asked and not re.search(rf"{SELLERS}|\b(?:which|what|top|best|worst|most|least|list|rank)\b", text.replace("sell well", "")):
+        for query in plan.metrics:       # "do magnets sell well" wants the total
+            query.dimensions = []
+        ranking = False
+    for query in plan.metrics if values else ():
+        query.filters["product"] = values
+        if not query.dimensions and (len(values) > 1 or ranking and groups.is_group(values[0])):
+            query.dimensions = ["product"]
     return plan
 
 
@@ -302,14 +309,17 @@ def counted(plan, question):
     """"How many" is never answered with an amount of money: it becomes a count, or the app says what it can count."""
     asked = re.search(r"\bhow many\b(.*)", question.lower())
     nothing = not (plan.metrics or plan.documents or plan.sql or plan.clarification or plan.outside)
+    if plan.metrics and re.search(r"\bwhat (?:percentage|percent|share|proportion|fraction)\b|\b(?:percentage|share|proportion|fraction) of\b", question.lower()) and not any(semantic.metric(n).unit == "percent" for q in plan.metrics for n in q.metrics):
+        return Plan(clarification="I can't work out a share of the total yet. I can show the amounts, such as revenue by product.")
     if asked and nothing and re.match(r" (?:\w+ )?(?:customers|people|shoppers|buyers)\b", asked[1]):
         return Plan(clarification="I can't count customers yet. I can count units sold, orders and returned units.")
+    uncounted = r" (?:(?:different|unique|distinct|new|repeat|regular|loyal) \w+|(?:\w+ )?(?:customers|people|shoppers|buyers|countries|regions|stores|shops|categories|suppliers|days|weeks|months|years))\b"
+    if asked and plan.metrics and re.match(uncounted, asked[1]) and all(set(q.metrics) <= MONEY | {"units", "orders", "returned_units"} for q in plan.metrics):
+        return Plan(clarification="I can't count that yet. I can count units sold, orders and returned units.")
     if not asked or not plan.metrics or not all(set(q.metrics) <= MONEY for q in plan.metrics) or re.match(r" (?:\w+ )?(?:pounds?|dollars?|euros?|quid|bucks)\b", asked[1]):
         return plan
     if re.match(r" (?:\w+ )?(?:orders|transactions|invoices|times)\b", asked[1]):
         count = "orders"
-    elif re.match(r" (?:(?:different|unique|distinct|new|repeat|regular|loyal) \w+|(?:\w+ )?(?:customers|people|shoppers|buyers|countries|regions|stores|shops|categories|suppliers|days|weeks|months|years))\b", asked[1]):
-        return Plan(clarification="I can't count that yet. I can count units sold, orders and returned units.")
     elif re.search(r"\b(?:return|refund|brought back|sent back|send back|bring back)", asked[1]):
         count = "returned_units"
     elif re.search(r"\b(?:sold|sell|sales|buy|bought|purchased?|ordered|shift(?:ed)?|go|went)\b", asked[1]):
@@ -321,12 +331,33 @@ def counted(plan, question):
     return plan
 
 
+def finish(plan, question, known, who, left_out=None, history=(), guess=True):
+    """(plan, what was assumed): the checks every plan goes through, whoever wrote it.
+
+    ``guess`` is False for a large model, which knows more words than this app does.
+    """
+    alone = not shop.of(known)["sample"]       # a shop with sales and nothing else has no documents to search
+    if alone and not plan.outside:
+        if name := missing(question, known):
+            return lacking(name, known), ""
+        if not plan.metrics and not plan.sql and not plan.clarification:
+            plan = rules(question, known, who, history)
+    plan = counted(plan, question)
+    if alone and guess and not plan.outside and not plan.clarification and (word := reading.unknown(question, known, plan.metrics[0].filters if plan.metrics else {})):
+        return Plan(clarification=f'I don\'t know what "{word}" means for {shop.of(known)["name"]}. The data covers sales, orders and returns, by product, {shop.of(known)["place"]} and date.'), ""
+    plan = grouped(plan, question, known)
+    assumed = dates(plan, question, known, history)
+    return limits(without(plan, left_out or {}, known), known, question), assumed
+
+
 def mentions(text, known):
     """Filter values named in the text."""
     filters = {}
     for name, values in known["values"].items():
         for value in values:
             if value.lower() not in text and value != "Store":      # a large catalogue makes one regex per value slow
+                continue
+            if value == "Trade" and re.search(r"\b(?:we|you|they|it) trade\b", text):      # the verb
                 continue
             stem = re.escape(value.lower())
             if name in ("product", "category", "segment") and not value.lower().endswith("s"):
@@ -356,12 +387,16 @@ def mentions(text, known):
 
 
 def breakdown(text):
-    found = []
+    text, found = re.sub(r"\b(?:what|how) about\b", " ", reading.undated(text)), []
     for name, words in DIMENSION_WORDS.items():
-        if re.search(rf"\b(by|per|each|every|which|what|across|top \d+|top|worst|best|between|split by|bottom \d+)( \w+)?( the| all| our)? ({words})\b", text) or \
+        if re.search(rf"\b(by|per|each|every|which|what|across|top \d+|top|worst|best|busiest|strongest|weakest|quietest|slowest|biggest|highest|lowest|between|split by|bottom \d+)( \w+)?( the| all| our)? ({words})\b", text) or \
                 (name == "return_reason" and re.search(r"return reasons?|reasons? for returns?", text)) or \
-                (name in semantic.TIME and re.search(rf"\b({words.split('|')[-1]}|{name} by {name}|trend)\b", text) and (name == "month" or "quarterly" in text)):
+                (name in semantic.TIME and re.search(rf"\b({words.split('|')[-1]}|{name} by {name})\b", text)):
             found.append(name)
+    if "weekday" in found and "day" in found:
+        found.remove("day")
+    if re.search(r"\btrends?\b|\bover time\b", text) and not {"weekday", *semantic.TIME} & set(found):
+        found.append("month")
     return found
 
 
@@ -394,9 +429,15 @@ def strangers(text, vocabulary):
     return list(dict.fromkeys(found))
 
 
+def beside(query, also):
+    """The same measure for another period, when the two do not line up as a year or a period before."""
+    return [query.model_copy(update={"start": date.fromisoformat(also[0]), "end": date.fromisoformat(also[1]), "compare": "none"})] if also else []
+
+
 def rules(question, known, who, history=()):
     text = " ".join(question.lower().replace("?", " ").replace(",", " ").split())
     start, end, dated = period(text, known)
+    dated = dated or bool(history) and reading.earlier(question)
     filters, dimensions = mentions(text, known), breakdown(text)
     names = [name for name, pattern in METRIC_WORDS if re.search(pattern, text)]
     if "return_rate" in names or "returned_units" in names:
@@ -405,6 +446,8 @@ def rules(question, known, who, history=()):
         names.remove("revenue")
     if "target_attainment" in names and "revenue" in names:
         names.remove("revenue")
+    if "sales_after_refunds" in names:
+        names = ["sales_after_refunds"]
     wants_documents = bool(re.search(DOCUMENTS, text))
     why, changing = bool(re.search(r"\bwhy\b|what happened|cause|explain|reasons? behind|affect|impact", text)), bool(re.search(CHANGE, text))
     policy = bool(re.search(r"polic|agreement|contract|service credit|allowed|approv|points|how long|window|retention|who (can|must)|recommend|investigat|corrective|warranty", text))
@@ -415,12 +458,13 @@ def rules(question, known, who, history=()):
         if dimensions:
             changes["dimensions"] = dimensions[:2]
         if dated:
-            changes.update(start=start, end=end)
+            timed = reading.timing({"from": base.start.isoformat(), "to": base.end.isoformat()}, question, known, {"from": base.start.isoformat(), "to": base.end.isoformat()})
+            changes.update(start=timed["from"], end=timed["to"], compare=timed.get("compare", base.compare))
         if names:
             changes["metrics"] = names[:3]
         changes["filters"] = {k: v for k, v in changes["filters"].items() if k not in changes.get("dimensions", base.dimensions) or k in filters}
         merged = MetricQuery.model_validate({**base.model_dump(), **changes})
-        return Plan(metrics=[merged], documents=[question] if why else [])
+        return Plan(metrics=[merged, *beside(merged, timed.get("also") if dated else None)], documents=[question] if why else [])
     if policy or not names and not (filters and why):
         return Plan(documents=[question])
     names = names[:3] or ["revenue"]
@@ -436,6 +480,8 @@ def rules(question, known, who, history=()):
     compare = "none"
     if changing and not any(d in semantic.TIME for d in dimensions):
         compare = "previous_period" if re.search(r"(previous|prior) (quarter|month|period)|quarter[- ]on[- ]quarter|month[- ]on[- ]month|from last (month|quarter)", text) else "previous_year"
+    timed = reading.timing({"from": start.isoformat(), "to": end.isoformat()} | ({"compare": compare} if compare != "none" else {}) | ({"why": True} if why else {}), question, known)
+    start, end, compare = timed["from"], timed["to"], timed.get("compare", "none") if not any(d in semantic.TIME for d in dimensions) else "none"
     falling = bool(re.search(r"fall|fell|drop|declin|decreas|worst|lowest|bottom|weak|least|down\b|slump|miss|behind", text))
     top = re.search(r"\b(?:top|bottom|best|worst) (\d{1,2})\b", text)
     common = dict(metrics=names, filters=filters, start=start, end=end, compare=compare, sort="asc" if falling else "largest_change" if compare != "none" else "desc")
@@ -446,4 +492,6 @@ def rules(question, known, who, history=()):
                       and not (d == "category" and "product" in fixed)), None)
         overall = MetricQuery(**common)
         queries = [overall] + ([MetricQuery(**common, dimensions=[drill], limit=8)] if drill else [])
+    else:
+        queries += beside(queries[0], timed.get("also"))
     return Plan(metrics=queries, documents=[question] if wants_documents or why else [])

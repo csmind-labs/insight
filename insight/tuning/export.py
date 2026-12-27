@@ -49,10 +49,12 @@ def stamp(path, opset=21, ir=10):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--precision", choices=("int4", "fp32"), default="int4")
+    parser.add_argument("--adapter", default="adapter", help="folder in var/train that holds the trained adapter")
     options = parser.parse_args()
-    merged, output = ROOT / "merged", config.planner_dir()
+    # INSIGHT_PLANNER_MODEL says where the result goes, so a new model can be tried beside the one in use.
+    merged, output = ROOT / options.adapter.replace("adapter", "merged"), config.planner_dir()
     if not (merged / "config.json").exists():
-        model = PeftModel.from_pretrained(AutoModelForCausalLM.from_pretrained(ROOT / "model", dtype=torch.float32), ROOT / "adapter").merge_and_unload()
+        model = PeftModel.from_pretrained(AutoModelForCausalLM.from_pretrained(ROOT / "model", dtype=torch.float32), ROOT / options.adapter).merge_and_unload()
         model.save_pretrained(merged)
         AutoTokenizer.from_pretrained(ROOT / "model").save_pretrained(merged)
     output.mkdir(parents=True, exist_ok=True)

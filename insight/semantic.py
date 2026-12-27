@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from insight import access, shop, snapshot, split
+from insight import access, groups, shop, snapshot, split
 
 
 @dataclass(frozen=True)
@@ -47,35 +47,44 @@ METRICS = {
     "revenue_target": Metric("Revenue target", "targets", "SUM(revenue_target)", "currency", "Planned revenue", additive=True),
 }
 ATTAINMENT = Metric("Target attainment", "targets", "", "percent", "Revenue as a share of target")
-NAMES = (*METRICS, "target_attainment")
+# Worked out from two other measures, which may come from different tables.
+DERIVED = {"target_attainment": (ATTAINMENT, ("revenue", "revenue_target"), lambda sold, target: (sold or 0) / target if target else None),
+           "sales_after_refunds": (Metric("Sales after refunds", "sales", "", "currency", "Revenue less the refunds paid in the same period", additive=True),
+                                   ("revenue", "refunds"), lambda sold, back: (sold or 0) - (back or 0))}
+NAMES = (*METRICS, *DERIVED)
 COMMON = ("month", "quarter", "region", "category")
+DAYS = ("day", "week", "weekday")
 DIMENSIONS = {
-    "sales": (*COMMON, "store", "product", "supplier", "channel", "segment"),
-    "returns": (*COMMON, "store", "product", "supplier", "channel", "segment", "return_reason"),
+    "sales": (*COMMON, "store", "product", "supplier", "channel", "segment", *DAYS),
+    "returns": (*COMMON, "store", "product", "supplier", "channel", "segment", "return_reason", *DAYS),
     "stock": (*COMMON, "store", "product", "supplier"),
     "targets": COMMON,
 }
-TIME = ("month", "quarter")
+TIME = ("month", "quarter", "week", "day")
+STORED_TIME = ("month", "quarter")       # the others are worked out from the date
+# A week is named by its Monday.
+WORKED_OUT = {"day": "date", "week": "date(date,'weekday 0','-6 days')",
+              "weekday": "CASE strftime('%w',date) " + " ".join(f"WHEN '{n}' THEN '{name}'" for n, name in enumerate("Sunday Monday Tuesday Wednesday Thursday Friday Saturday".split())) + " END"}
 # Smallest first. An order has one store, channel and segment, so its count adds up
 # across those. It can span categories and products, so summaries by category or
 # product may count orders only when the answer is for each one separately.
-SUMMARIES = {"sales_by_supplier": ("sales", {*TIME, "region", "supplier"}),
-             "sales_by_store": ("sales", {*TIME, "region", "store", "channel", "segment"}),
-             "sales_by_category": ("sales", {*TIME, "region", "store", "channel", "segment", "category"}),
-             "sales_by_product": ("sales", {*TIME, "region", "category", "product", "supplier"}),
-             "returns_by_store": ("returns", {*TIME, "region", "store", "channel", "segment", "category"}),
-             "returns_by_product": ("returns", {*TIME, "region", "category", "product", "supplier", "return_reason"}),
-             "stock_by_month": ("stock", {*TIME, "region", "category", "store", "product", "supplier"})}
+SUMMARIES = {"sales_by_supplier": ("sales", {*STORED_TIME, "region", "supplier"}),
+             "sales_by_store": ("sales", {*STORED_TIME, "region", "store", "channel", "segment"}),
+             "sales_by_category": ("sales", {*STORED_TIME, "region", "store", "channel", "segment", "category"}),
+             "sales_by_product": ("sales", {*STORED_TIME, "region", "category", "product", "supplier"}),
+             "returns_by_store": ("returns", {*STORED_TIME, "region", "store", "channel", "segment", "category"}),
+             "returns_by_product": ("returns", {*STORED_TIME, "region", "category", "product", "supplier", "return_reason"}),
+             "stock_by_month": ("stock", {*STORED_TIME, "region", "category", "store", "product", "supplier"})}
 SEPARATE = {"sales_by_supplier": "supplier", "sales_by_category": "category", "sales_by_product": "product"}
 COUNT_ORDERS = "COUNT(DISTINCT order_id)"
 STORED = {COUNT_ORDERS: "SUM(orders)", "COUNT(*)": "SUM(shelf_weeks)"}      # what the summaries hold instead of a count
 # Every formula is built from these, and each adds up across months: an order and a shelf-week have one date.
 ADDS_UP = re.compile(r"SUM\(\w+\)|COUNT\(DISTINCT order_id\)|COUNT\(\*\)")
-Dimension = Literal["month", "quarter", "region", "category", "store", "product", "supplier", "channel", "segment", "return_reason"]
+Dimension = Literal["month", "quarter", "region", "category", "store", "product", "supplier", "channel", "segment", "return_reason", "day", "week", "weekday"]
 
 
 def metric(name):
-    return ATTAINMENT if name == "target_attainment" else METRICS[name]
+    return DERIVED[name][0] if name in DERIVED else METRICS[name]
 
 
 class MetricQuery(BaseModel):
@@ -103,7 +112,7 @@ class MetricQuery(BaseModel):
     def base_metrics(self):
         names = []
         for name in self.metrics:
-            names += ["revenue", "revenue_target"] if name == "target_attainment" else [name]
+            names += DERIVED[name][1] if name in DERIVED else [name]
         return list(dict.fromkeys(names))
 
     def sources(self):
@@ -131,7 +140,7 @@ def catalogue(path, who):
 
 def stored_catalogue(db, who):
     """The same result as read_catalogue without scanning the sales."""
-    values = {name: [] for name in Dimension.__args__ if name not in TIME}
+    values = {name: [] for name in Dimension.__args__ if name not in (*TIME, "weekday")}
     dates = []
     everything = who.regions == access.REGIONS
     rows = "1=1" if everything else f"region IN ({','.join('?' * len(who.regions))})"
@@ -243,14 +252,14 @@ def by_month(source, names, query, start, end, who, known):
 
 def statement(source, measures, query, start, end):
     dimensions = query.dimensions
-    selected = [*dimensions, *measures]
+    selected = [*(f"{WORKED_OUT[d]} AS {d}" if d in WORKED_OUT else d for d in dimensions), *measures]
     where, params = ["date BETWEEN ? AND ?"], [start.isoformat(), end.isoformat()]
     for name, values in query.filters.items():
         where.append(f"{name} IN ({','.join('?' * len(values))})")
         params += values
     sql = f"SELECT {', '.join(selected)} FROM {source} WHERE {' AND '.join(where)}"
     if dimensions:
-        sql += f" GROUP BY {', '.join(dimensions)}"
+        sql += f" GROUP BY {', '.join(str(n) for n in range(1, len(dimensions) + 1))}"
     return sql, params
 
 
@@ -259,21 +268,28 @@ def execute(db, query, who, known):
     hidden = [metric(n).label for n in query.metrics if metric(n).finance and not who.finance]
     if hidden:
         raise access.Denied(f"{', '.join(hidden)} is limited to the finance and executive role")
-    filters = {}
+    filters, shown, notes = {}, {}, []
     for name, values in query.filters.items():
         options = {v.lower(): v for v in known["values"].get(name, ())}
         if name == "region":
             outside = [v for v in values if v.title() in access.REGIONS and v.title() not in who.regions]
             if outside:
                 raise access.Denied(f"Your access covers {who.scope}, not {', '.join(v.title() for v in outside)}")
-        if name in TIME:
+        if name in (*TIME, "weekday"):
             raise access.QueryError(f"Use start and end instead of a {name} filter")
+        shown[name] = [options.get(v.lower(), v) for v in values]
+        for group in [v for v in values if name == "product" and groups.is_group(v)]:
+            found = groups.matching(group, known["values"]["product"])
+            if not found:
+                raise access.QueryError(f'No product has "{group.strip("*")}" in the name')
+            notes.append(f'This covers the {len(found)} products with "{group.strip("*")}" in the name.' if len(found) > 1 else f"This covers {found[0]}.")
+            values = [v for v in values if v != group] + found
         missing = [v for v in values if v.lower() not in options]
         if missing or not values:
             raise access.QueryError(f"Unknown {name}: {', '.join(missing) or 'empty list'}")
-        filters[name] = [options[v.lower()] for v in values]
+        filters[name] = list(dict.fromkeys(options[v.lower()] for v in values))
     query = query.model_copy(update={"filters": filters})
-    notes, start, end = [], max(query.start, known["first"]), min(query.end, known["last"])
+    start, end = max(query.start, known["first"]), min(query.end, known["last"])
     if start > end:
         raise access.QueryError(f"No data for that period. Data covers {known['first']} to {known['last']}")
     if end < query.end:
@@ -303,9 +319,8 @@ def execute(db, query, who, known):
                 size = len(query.dimensions)
                 merged.setdefault(tuple(row[:size]), {}).update(zip(names, row[size:]))
         for values in merged.values():
-            if "target_attainment" in query.metrics:
-                target = values.get("revenue_target")
-                values["target_attainment"] = (values.get("revenue") or 0) / target if target else None
+            for name in set(query.metrics) & set(DERIVED):
+                values[name] = DERIVED[name][2](*(values.get(part) for part in DERIVED[name][1]))
         return merged
 
     current = fetch(start, end)
@@ -333,7 +348,7 @@ def execute(db, query, who, known):
     for name in query.metrics:
         if metric(name).additive:
             totals[name] = [sum(r[name] or 0 for r in rows), sum(r.get(f"{name}_previous") or 0 for r in rows) if earlier else None]
-    total, limit = len(rows), max(query.limit, 100) if timed else query.limit      # never cut the latest months off a trend
+    total, limit = len(rows), max(query.limit, 1000) if timed else query.limit      # never cut the latest months off a trend
     ranking = None
     if query.dimensions and not timed:
         ranking = f"{'largest rise' if rising else 'largest fall'} first" if earlier else f"{'highest' if rising else 'lowest'} first"
@@ -342,7 +357,7 @@ def execute(db, query, who, known):
         notes.append(f"Showing {limit} of {total} groups.")
     if all(row[name] is None for row in rows for name in query.metrics):
         raise access.QueryError("No matching records")
-    return {"metrics": query.metrics, "dimensions": query.dimensions, "filters": filters, "rows": rows[:limit], "totals": totals, "ranking": ranking,
+    return {"metrics": query.metrics, "dimensions": query.dimensions, "filters": shown, "rows": rows[:limit], "totals": totals, "ranking": ranking,
             "period": [start.isoformat(), end.isoformat()],
             "previous_period": [d.isoformat() for d in previous] if previous and earlier else None,
             "statements": statements, "notes": notes}
