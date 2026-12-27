@@ -10,8 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.jobs import visible
-from app.services import observability
+from app.services import guard, observability
 from insight import access, auth, config, semantic, service, shop, snapshot, state, writer
 
 app = FastAPI(title="CSMind Insight", description="Questions over retail sales data and business documents, with evidence.")
@@ -32,6 +31,13 @@ def active():
                 _current.update(version=version, path=store.serving(version))
             _current["read"] = time.monotonic()
         return _current["path"], _current["version"]
+
+
+def visible(text):
+    """Reject hidden characters, which can show one thing to a person and another to the model."""
+    if guard.INVISIBLE.search(text):
+        raise ValueError("Remove hidden or control characters")
+    return text
 
 
 class Question(BaseModel):

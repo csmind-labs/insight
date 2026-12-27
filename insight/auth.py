@@ -1,6 +1,7 @@
 """Cognito ID tokens in AWS, and a local role switcher for development."""
 import hashlib
 import os
+from functools import lru_cache
 
 from fastapi import HTTPException, Request
 
@@ -13,9 +14,14 @@ def developer(request):
     return access.principal(f"local-{role}", [role])
 
 
+@lru_cache
+def key_set(issuer):
+    import jwt
+    return jwt.PyJWKClient(issuer + "/.well-known/jwks.json")
+
+
 def cognito(request):
     import jwt
-    from app.jobs import key_set      # the cached JWKS client the research API already uses
     pool, audience = os.getenv("COGNITO_USER_POOL_ID"), os.getenv("COGNITO_CLIENT_ID")
     if not pool or not audience:
         raise HTTPException(503, "Sign-in is not configured")
