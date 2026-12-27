@@ -42,11 +42,11 @@ flowchart LR
   U[Browser] -->|sign in| C[Cognito]
   U -->|question + ID token| G[API Gateway<br/>checks the token]
   G --> A[API Lambda<br/>FastAPI, LangGraph,<br/>planner and search models]
+  P[SSM<br/>Groq key] --> A
+  T[Timer, every 5 min] -->|keeps one copy warm| A
   S3[(S3 bucket<br/>landing files, snapshots,<br/>planner model)] -->|copied at start,<br/>checked by SHA-256| A
   A <--> D[(DynamoDB<br/>memory, audit trail)]
   A <-->|question + evidence| Q[Groq<br/>writes the answer]
-  P[SSM<br/>Groq key] --> A
-  T[Timer, every 5 min] -->|keeps one copy warm| A
   S3 -->|manifest arrives| L[Loader Lambda<br/>validate, build, publish]
   L -->|new snapshot| S3
   A & L --> W[CloudWatch<br/>logs, metrics, 4 alarms]
