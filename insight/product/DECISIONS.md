@@ -89,3 +89,14 @@ Date: 27 December 2026 | Decided by: owner | Status: active, follows D-7, which 
 - **Why:** the owner asked to do the training later
 - **Trade-off:** wording that neither the code nor the model has met may still be misread
 - **Would change if:** the model causes more than 10 misses on questions nobody has used for fixing
+
+## D-9: A public API and an MCP server join the plan, after shops are kept apart
+
+Date: 28 December 2026 | Decided by: owner (what), Claude (the order, owner can overrule) | Status: active
+
+- **Signal:** the owner asked for both in the future plan. No user has asked yet, so this is weak evidence
+- **Options:** build them next; plan them after steps 3 to 5; leave them out
+- **Decision:** steps 6 and 7 of the plan
+- **Why:** both open the data to other software, so each shop's data must be separate first. The MCP server uses the API, so the API comes before it
+- **Trade-off:** developers wait longer for a way in
+- **Would change if:** people who try the release ask for an API before uploading files

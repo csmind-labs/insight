@@ -25,6 +25,10 @@ One step at a time. A step is ticked only when its check has been run and passed
   - Done when: tests pass for a signed-out visitor, the owner of the data and a different user
 - [ ] **5. Release it as open source and let strangers try it.** Needs the owner's approval: a licence and a public post.
   - Done when: a person we do not know has run it on their own file and told us what happened
+- [ ] **6. Public API.** A shop's other tools can ask questions.
+  - Done when: a key made for one shop gets a checked answer, cannot read another shop, and stops working once cancelled
+- [ ] **7. MCP server.** AI assistants can ask questions through the API.
+  - Done when: an assistant gets the same answer and evidence as the website for 10 questions, under the same access rules
 
 ## Can be shown at any time
 
