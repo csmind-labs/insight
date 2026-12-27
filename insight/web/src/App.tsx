@@ -113,12 +113,13 @@ function Result({ answer, turn }: { answer: Answer; turn: number }) {
       card?.scrollIntoView({ block: 'center' }); card?.focus({ preventScroll: true })
     }}>{id}</button> : part
   })
-  const rules = answer.mode.planner === 'rules' && answer.mode.writer === 'template'
+  const tokens = answer.tokens.input + answer.tokens.output
+  const how = answer.mode.planner === 'local model' ? `planned by the model on this server${tokens ? `, ${tokens} tokens` : ''}` : answer.mode.planner === 'rules' && answer.mode.writer === 'template' ? 'rules, no language model' : `${tokens} tokens`
   return <>
     <p className={`status ${answer.status}`}>{STATUS[answer.status] ?? answer.status}</p>
     <div className="answer">{answer.answer.split('\n').map((line, n) => <p key={n}>{cite(line)}</p>)}</div>
     {answer.evidence.length > 0 && <><h3>{answer.status === 'no_evidence' ? 'Closest passages, not used in the answer' : answer.status === 'out_of_scope' ? 'Looked up, not used in the answer' : 'Evidence'}</h3><div className="evidence">{answer.evidence.map(item => <Card key={item.id} item={item} anchor={anchor(item.id)} />)}</div></>}
-    <details className="run"><summary>How this was answered ({(answer.ms / 1000).toFixed(1)} s, {rules ? 'rules, no language model' : `${answer.tokens.input + answer.tokens.output} tokens`})</summary>
+    <details className="run"><summary>How this was answered ({(answer.ms / 1000).toFixed(1)} s, {how})</summary>
       <ol>{answer.trace.map((s, n) => <li key={n}><b>{s.step}</b> {s.task ?? ''} {s.by ? `by ${s.by}` : ''} {s.fallback ? `(fell back: ${s.fallback})` : ''} {s.status && s.status !== 'ok' ? s.status : ''} <span>{s.ms} ms</span></li>)}</ol>
       <p className="quiet">Data version {answer.snapshot}. Run {answer.run_id}.</p>
     </details>

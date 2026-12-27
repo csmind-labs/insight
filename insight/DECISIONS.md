@@ -58,6 +58,12 @@ Instruction-like text in documents is quarantined. That pattern check is easy to
 
 Each record includes the hash of the one before, so an edit or deletion breaks the chain. If the record cannot be written, the answer is not returned. Someone who can rewrite the whole table could still forge a complete chain. Closing that gap means exporting chain heads to S3 Object Lock in another account.
 
+## 10. A small trained model proposes; code checks
+
+A 0.5B model was [fine-tuned](eval/tuning.md) to plan on the server itself. Before training it could not do the task at all. Afterwards it beat the rules, but its typical mistake was to drop a name: "Voltaic in the West" became all of West, a plausible wrong answer. Names, relative dates and unknown companies can be found by code, so code now checks them against the question and corrects or refuses the plan.
+
+*Limit:* the check cannot tell that the model chose a neighbouring measure, such as returned units for return rate.
+
 ## Before production
 
 | Gap | What I would do |

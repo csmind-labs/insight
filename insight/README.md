@@ -54,7 +54,7 @@ $env:INSIGHT_AUTH = "dev"
 insight/.venv/Scripts/python -m uvicorn insight.api:app --port 8770
 ```
 
-Open http://localhost:8770. No API key is needed: without one, a rules planner and a template writer answer. Set `GROQ_API_KEY` to use the model. The "View as" menu exists only in local development and changes what the data layer returns.
+Open http://localhost:8770. No API key is needed: without one, a rules planner and a template writer answer. Set `GROQ_API_KEY` to use the hosted model, or `INSIGHT_PLANNER=local` to plan with [our fine-tuned model](eval/tuning.md) on this machine. The "View as" menu exists only in local development and changes what the data layer returns.
 
 | Try | Shows |
 | --- | --- |
@@ -94,6 +94,10 @@ Results **without a language model**:
 - **The holdout score is the honest one.** The rules planner handles phrasing it was built for and misses paraphrases such as "take" for revenue. That is why the model plans in normal use and the rules are the fallback. The first holdout run scored 12. I fixed the one security failure it exposed and left the other misses in place.
 - **Model planning is not measured yet.** The first live run on the holdout, with `gpt-oss-20b`, also scored 13 of 21, but a defect sent 17 of the 21 questions to the rules planner ([details](eval/results-model.md)). The run did show the model writing cited answers, and the verifier rejecting drafts it could not support. The defect is fixed and has a regression test. The holdout has now informed fixes, so a fresh set is needed for an unbiased score.
 - **Reranking barely wins here.** Dense search alone scores MRR 0.91 and is far faster. With about 100 passages, the gap is roughly one query. The ablation stays in the report so the choice can be revisited on a real corpus.
+
+### Fine-tuned local planner
+
+A 0.5B model trained on this project's own examples plans questions on a CPU, without sending them to a provider. On 50 fresh questions it gets 43 right with its safety check, against 30 for the rules. It is off by default and not deployed. [Results, mistakes and steps](eval/tuning.md).
 
 ## Scale
 

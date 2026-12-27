@@ -19,14 +19,27 @@ def model_dir():
     return Path(os.getenv("INSIGHT_MODELS", HERE / "models"))
 
 
+def planner_dir():
+    """The fine-tuned planner. Kept apart from the search models, which are packaged for Lambda."""
+    return Path(os.getenv("INSIGHT_PLANNER_MODEL", HERE / "var" / "planner"))
+
+
 def bucket():
     """S3 bucket for landing files and snapshots. Empty means local disk."""
     return os.getenv("INSIGHT_BUCKET", "")
 
 
 def planner_mode():
-    """``auto`` uses the model when one is configured, otherwise the rules."""
+    """``auto`` uses the hosted model when one is configured, otherwise the rules.
+
+    ``local`` plans with the fine-tuned model on this machine. A hosted model
+    still writes the answer when one is configured.
+    """
     return os.getenv("INSIGHT_PLANNER", "auto")
+
+
+def local_planner():
+    return planner_mode() == "local"
 
 
 def llm_configured():

@@ -22,7 +22,7 @@ from langgraph.runtime import Runtime
 from langgraph.types import Send
 
 from app.services import observability, reasoning
-from insight import access, config, planner, retrieval, semantic, writer
+from insight import access, config, local, planner, retrieval, semantic, writer
 
 BUDGET_SECONDS = 24        # API Gateway HTTP APIs stop waiting at 30
 TRANSIENT = (OSError, sqlite3.OperationalError)
@@ -38,6 +38,7 @@ class Context:
     history: list = field(default_factory=list)
     deadline: float = field(default_factory=lambda: time.monotonic() + BUDGET_SECONDS)
     llm: bool = field(default_factory=config.llm_configured)
+    local: bool = field(default_factory=config.local_planner)
 
 
 class State(TypedDict, total=False):
@@ -94,8 +95,17 @@ def plan(state: State, runtime: Runtime[Context]):
         return {"plan": planner.Plan(), "planned_by": "rules", "plans": state.get("plans", 0) + 1, "evidence": refused,
                 "trace": [step("Planner", started, by="access check", tasks=0)]}
     known = semantic.catalogue(context.path, context.who)
-    usage, detail, chosen = [], {}, None
-    if context.llm:
+    usage, detail, chosen, by = [], {}, None, "model"
+    if context.local:
+        try:
+            left = context.deadline - time.monotonic() - 5
+            chosen, by = local.plan(state["question"], known, context.history, vocabulary(context), min(15, max(1, left))), "local model"
+        except planner.PlanError as exc:
+            detail["fallback"] = str(exc)[:200]
+        except Exception as exc:       # a broken or missing model file must not stop the answer
+            observability.log("insight_local_planner", context.run_id, level="ERROR", error=type(exc).__name__)
+            detail["fallback"] = type(exc).__name__
+    elif context.llm:
         data = {"question": state["question"], "catalogue": planner.describe(known, context.who, " ".join([state["question"], *(t["question"] for t in context.history[-3:])])),
                 "conversation": [{"question": t["question"], "plan": t["plan"]} for t in context.history[-3:]]}
         failures = [e["error"] for e in state.get("evidence", ()) if e["status"] == "failed"]
@@ -115,8 +125,8 @@ def plan(state: State, runtime: Runtime[Context]):
                 break
         else:
             detail["fallback"] = "invalid plan twice"
-    by = "model" if chosen else "rules"
     if not chosen:
+        by = "rules"
         names = [] if state["question"].isupper() else planner.strangers(state["question"], vocabulary(context))
         chosen = planner.Plan(outside=names[0][:80]) if names else planner.rules(state["question"], known, context.who, context.history)
     return {"plan": chosen, "planned_by": by, "plans": state.get("plans", 0) + 1, "usage": usage, "evidence": refused,
